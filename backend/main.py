@@ -126,6 +126,37 @@ async def _request_context(request: Request, call_next):
     return response
 
 
+def _csp_header_and_policy():
+    """Content-Security-Policy for the server-rendered pages.
+
+    The Mini App keeps its JWT in localStorage, so script injection is the
+    highest-impact attack here; a CSP is the layer that stops it even when an
+    escaping bug slips through. The policy allows exactly the third parties the
+    templates use (Tailwind CDN, Google Fonts, flagcdn, crypto icon CDN,
+    Telegram) and keeps 'unsafe-inline' for script-src because the pages carry
+    inline event handlers and inline bootstrap scripts.
+
+    Enforced in production, report-only elsewhere: enforcing in dev would break
+    local work the moment anyone adds an asset host.
+    """
+    policy = "; ".join([
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com "
+        "https://cdnjs.cloudflare.com https://telegram.org",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' data: https://fonts.gstatic.com",
+        "img-src 'self' data: https://flagcdn.com https://raw.githubusercontent.com",
+        "connect-src 'self'",
+        "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "object-src 'none'",
+    ])
+    enforce = settings.is_production or settings.CSP_ENFORCE
+    header = "Content-Security-Policy" if enforce else "Content-Security-Policy-Report-Only"
+    return header, policy
+
+
 @app.middleware("http")
 async def _security_headers(request: Request, call_next):
     """Baseline hardening headers for every response."""
@@ -140,6 +171,8 @@ async def _security_headers(request: Request, call_next):
         response.headers.setdefault(
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
         )
+    csp_header, csp_value = _csp_header_and_policy()
+    response.headers.setdefault(csp_header, csp_value)
     return response
 
 

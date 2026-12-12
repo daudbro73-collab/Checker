@@ -143,6 +143,11 @@ class Settings:
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./aml.db")
     REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
+    # CSP is sent as Content-Security-Policy in production and as
+    # Content-Security-Policy-Report-Only elsewhere, so local dev does not get
+    # silently broken by it. Set CSP_ENFORCE=false to keep it report-only in prod
+    # while tuning, or CSP_ENFORCE=true to enforce in dev.
+    CSP_ENFORCE: bool = os.getenv("CSP_ENFORCE", "").lower() in ("1", "true", "yes")
 
     PRICE_PER_CHECK: float = _float("PRICE_PER_CHECK", 1.0)
     SIGNUP_BONUS: float = _float("SIGNUP_BONUS", 1.0)

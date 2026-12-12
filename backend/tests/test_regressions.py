@@ -6,6 +6,7 @@ change that reintroduces it fails CI instead of production.
 """
 import hashlib
 import json
+import re
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -454,3 +455,44 @@ def test_health_reports_503_when_database_is_down():
 
     assert resp.status_code == 503
     assert resp.json()["detail"]["checks"]["database"].startswith("error:")
+
+
+def test_csp_enforced_in_production_only():
+    """CSP stops injected scripts; enforcing it in dev would break local work."""
+    from fastapi.testclient import TestClient
+
+    import main
+
+    headers = TestClient(main.app).get("/health").headers
+    has_policy = "Content-Security-Policy" in headers
+    has_report_only = "Content-Security-Policy-Report-Only" in headers
+    assert has_policy or has_report_only, "every response must carry a CSP"
+
+    policy = headers.get("Content-Security-Policy") or headers.get(
+        "Content-Security-Policy-Report-Only"
+    )
+    # The directives that stop the worst outcomes must always be present.
+    assert "object-src 'none'" in policy
+    assert "base-uri 'self'" in policy
+    assert "frame-ancestors" in policy
+
+    if main.settings.is_production:
+        assert has_policy, "CSP must be enforced in production"
+    else:
+        assert has_report_only, "CI/dev runs must not enforce CSP"
+
+
+def test_csp_allows_every_third_party_host_the_templates_use():
+    """A missing host would silently break Tailwind, fonts, icons or Telegram."""
+    from pathlib import Path
+
+    import main
+
+    templates = Path(__file__).resolve().parents[1] / "templates"
+    html = "".join(t.read_text(encoding="utf-8") for t in templates.glob("*.html"))
+    hosts = set(re.findall(r"https://([a-z0-9.-]+)", html))
+    hosts = {h for h in hosts if "telegram.org" not in h and h != "t.me"}
+
+    _, policy = main._csp_header_and_policy()
+    missing = sorted(h for h in hosts if h not in policy)
+    assert not missing, f"templates load from hosts missing in the CSP: {missing}"
