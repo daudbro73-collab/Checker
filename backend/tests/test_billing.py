@@ -2,7 +2,7 @@
 Тесты: атомарное списание баланса (защита от race condition) и тарифная сетка v2.
 """
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
@@ -128,15 +128,30 @@ class TestPricingLadderV2:
         assert settings.PACKAGES["pack_20"]["checks"] == 20
 
     def test_apply_pack_10(self):
-        user = _make_user(check_credits=0)
-        db = MagicMock()
-        pack = apply_package(db, user, "pack_10")
-        assert pack["price"] == 7.0
-        assert user.check_credits == 10
+        """Uses a real session: the increment now happens in SQL, not in Python."""
+        from database import SessionLocal, User
+
+        db = SessionLocal()
+        user = User(username="pack10", email="pack10@example.io", hashed_password="x", check_credits=0)
+        db.add(user)
+        db.commit()
+        try:
+            pack = apply_package(db, user, "pack_10")
+            assert pack["price"] == 7.0
+            assert db.get(User, user.id).check_credits == 10
+        finally:
+            db.close()
 
     def test_apply_pack_20(self):
-        user = _make_user(check_credits=2)
-        db = MagicMock()
-        pack = apply_package(db, user, "pack_20")
-        assert pack["price"] == 10.0
-        assert user.check_credits == 22
+        from database import SessionLocal, User
+
+        db = SessionLocal()
+        user = User(username="pack20", email="pack20@example.io", hashed_password="x", check_credits=2)
+        db.add(user)
+        db.commit()
+        try:
+            pack = apply_package(db, user, "pack_20")
+            assert pack["price"] == 10.0
+            assert db.get(User, user.id).check_credits == 22
+        finally:
+            db.close()

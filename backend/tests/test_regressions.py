@@ -634,3 +634,76 @@ def test_dispute_resolution_records_reviewer_and_note():
     assert dispute.resolved_at is not None
     assert dispute.resolution_note == "score corrected, user notified"
     db.close()
+
+
+def test_concurrent_package_credits_do_not_lose_updates():
+    """Two overlapping credits must both land.
+
+    apply_package used to do read-modify-write in Python: both requests loaded
+    check_credits=0, both wrote 10, and one purchase was silently lost. Credits
+    are paid for, so this is a money bug, not a UI glitch.
+    """
+    import uuid
+
+    from database import SessionLocal, User
+    from services.billing import apply_package
+
+    tag = uuid.uuid4().hex[:10]
+    db = SessionLocal()
+    user = User(username=f"race_{tag}", email=f"race_{tag}@example.io", hashed_password="x", check_credits=0)
+    db.add(user)
+    db.commit()
+    uid = user.id
+    db.close()
+
+    # Two sessions that have both read the row before either commits.
+    s1, s2 = SessionLocal(), SessionLocal()
+    try:
+        u1 = s1.query(User).filter(User.id == uid).first()
+        u2 = s2.query(User).filter(User.id == uid).first()
+        apply_package(s1, u1, "pack_10")
+        apply_package(s2, u2, "pack_10")
+    finally:
+        s1.close()
+        s2.close()
+
+    check = SessionLocal()
+    try:
+        assert check.get(User, uid).check_credits == 20, "one of the two credits was lost"
+    finally:
+        check.close()
+
+
+def test_balance_credit_is_atomic_too():
+    """The manual-review credit path had the same read-modify-write pattern."""
+    import uuid
+
+    from database import SessionLocal, User
+    from services.payment_fulfill import _increment_user
+
+    tag = uuid.uuid4().hex[:10]
+    db = SessionLocal()
+    user = User(username=f"bal_{tag}", email=f"bal_{tag}@example.io", hashed_password="x", balance=0.0)
+    db.add(user)
+    db.commit()
+    uid = user.id
+    db.close()
+
+    s1, s2 = SessionLocal(), SessionLocal()
+    try:
+        # Both sessions hold a stale copy of the row.
+        s1.query(User).filter(User.id == uid).first()
+        s2.query(User).filter(User.id == uid).first()
+        _increment_user(s1, uid, "balance", 10.0)
+        s1.commit()
+        _increment_user(s2, uid, "balance", 5.0)
+        s2.commit()
+    finally:
+        s1.close()
+        s2.close()
+
+    check = SessionLocal()
+    try:
+        assert check.get(User, uid).balance == 15.0
+    finally:
+        check.close()

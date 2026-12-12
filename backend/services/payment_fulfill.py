@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from config import get_settings
@@ -13,6 +14,21 @@ from services.deposit_screening import REJECT, REVIEW, screen_address, screening
 from time_utils import utcnow
 
 settings = get_settings()
+
+
+def _increment_user(db: Session, user_id: int, column: str, delta: float) -> None:
+    """Add `delta` to a user column in a single UPDATE.
+
+    Doing this as read-modify-write in Python loses increments when two requests
+    load the row before either commits (verified: two parallel pack_10 credits
+    produced 10 checks instead of 20). The arithmetic stays in the database.
+    """
+    col = getattr(User, column)
+    expr = func.coalesce(col, 0) + delta
+    db.query(User).filter(User.id == user_id).update(
+        {col: expr}, synchronize_session=False
+    )
+    db.flush()
 
 
 def _within_referral_cap(db: Session, referrer: User, candidate: float) -> bool:
@@ -222,11 +238,11 @@ def resolve_pending_review(
                 apply_package(db, user, product)
                 credits_added = settings.PACKAGES[product]["checks"]
             elif product == "single_check":
-                user.check_credits = (user.check_credits or 0) + 1
+                # Atomic in SQL: read-modify-write lost concurrent increments.
+                _increment_user(db, user.id, "check_credits", 1)
                 credits_added = 1
-                db.add(user)
             else:
-                user.balance = round((user.balance or 0) + amount, 4)
+                _increment_user(db, user.id, "balance", amount)
                 credits_added = 0
 
             payment.status = "completed"

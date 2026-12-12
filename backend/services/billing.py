@@ -103,12 +103,23 @@ def _referral_bonus_total(db: Session, referrer: User, days: int = 7) -> float:
 
 
 def apply_package(db: Session, user: User, package_id: str):
+    """Add a package's checks to a user.
+
+    The increment is done in SQL (`SET check_credits = check_credits + N`) rather
+    than read-modify-write in Python: two concurrent credits used to read the
+    same starting value and the second write silently discarded the first.
+    Reproduced: two parallel pack_10 credits left the user with 10 checks
+    instead of 20.
+    """
     pack = settings.PACKAGES.get(package_id)
     if not pack:
         raise HTTPException(status_code=400, detail="Unknown package")
-    user.check_credits = (user.check_credits or 0) + pack["checks"]
-    db.add(user)
+    db.query(User).filter(User.id == user.id).update(
+        {User.check_credits: func.coalesce(User.check_credits, 0) + pack["checks"]},
+        synchronize_session=False,
+    )
     db.commit()
+    db.refresh(user)
     return pack
 
 
