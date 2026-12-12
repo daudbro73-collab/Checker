@@ -1,7 +1,10 @@
 import json
+import logging
 import os
 import secrets
 import tempfile
+import time
+import uuid
 from datetime import timedelta
 from typing import Optional
 from time_utils import iso_utc, utcnow
@@ -66,6 +69,41 @@ app.add_middleware(
 )
 
 
+def _request_id() -> str:
+    return uuid.uuid4().hex[:16]
+
+
+@app.middleware("http")
+async def _request_context(request: Request, call_next):
+    """Attach a request id + access log line to every request.
+
+    Without this, a 500 in production logs a traceback with no way to tie it to
+    the request that caused it (or to what the client saw).
+    """
+    incoming = request.headers.get("X-Request-ID")
+    # Only trust a client-supplied id if it is short and url-safe, otherwise a
+    # caller could inject junk/newlines into logs.
+    req_id = incoming if incoming and len(incoming) <= 64 and incoming.isascii() and incoming.replace("-", "").replace("_", "").isalnum() else _request_id()
+    request.state.request_id = req_id
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        logger.exception(
+            "request failed method=%s path=%s request_id=%s elapsed_ms=%.1f",
+            request.method, request.url.path, req_id, elapsed_ms,
+        )
+        raise
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    response.headers["X-Request-ID"] = req_id
+    logger.info(
+        "request method=%s path=%s status=%s elapsed_ms=%.1f request_id=%s",
+        request.method, request.url.path, response.status_code, elapsed_ms, req_id,
+    )
+    return response
+
+
 @app.middleware("http")
 async def _security_headers(request: Request, call_next):
     """Baseline hardening headers for every response."""
@@ -120,6 +158,16 @@ templates_dir = os.path.join(BASE_DIR, "templates")
 
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
 templates = Jinja2Templates(directory=templates_dir)
+logger = logging.getLogger("app")
+
+# Explicit logging config: uvicorn only configures its own loggers, so app logs
+# (including the request access line above) would otherwise fall back to
+# lastResort/WARNING and disappear in production.
+if not logging.getLogger().handlers:
+    logging.basicConfig(
+        level=getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+    )
 
 
 @app.get("/health")

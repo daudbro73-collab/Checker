@@ -47,7 +47,7 @@ jobs:
           # NOTE: do not pipe through `grep -v` here — with `set -e` a filter that
           # matches nothing exits 1 and fails the step precisely when the code is clean.
           # pyflakes exits 0 only when there are zero findings, which is what we want.
-          pyflakes services/ routers/ rate_limit.py config.py database.py dependencies.py main.py
+          pyflakes services/ routers/ rate_limit.py config.py database.py dependencies.py main.py worker.py bot.py healthcheck_worker.py healthcheck_bot.py time_utils.py
 
       - name: Import app
         run: python -c "import main; print('routes:', len(main.app.routes))"

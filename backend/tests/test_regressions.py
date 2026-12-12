@@ -400,3 +400,27 @@ def test_to_naive_utc_normalises_aware_values():
     assert to_naive_utc(aware) == datetime(2026, 1, 1, 10, 0, 0)
     naive = datetime(2026, 1, 1, 12, 0, 0)
     assert to_naive_utc(naive) is naive
+
+
+def test_request_id_is_echoed_and_safe():
+    """Every response carries a request id; untrusted values are not echoed."""
+    from fastapi.testclient import TestClient
+
+    import main
+
+    client = TestClient(main.app)
+    ok = client.get("/health")
+    assert ok.headers.get("X-Request-ID"), "response must carry a request id"
+
+    echoed = client.get("/health", headers={"X-Request-ID": "trace_42-abc"})
+    assert echoed.headers["X-Request-ID"] == "trace_42-abc"
+
+    # A client must not be able to inject arbitrary text (e.g. newlines) into logs.
+    hostile = client.get("/health", headers={"X-Request-ID": "bad id\nwith junk"})
+    assert hostile.headers["X-Request-ID"] != "bad id\nwith junk"
+    assert "\n" not in hostile.headers["X-Request-ID"]
+
+    # Error responses are traced too, which is the whole point.
+    missing = client.get("/definitely-not-a-route")
+    assert missing.status_code == 404
+    assert missing.headers.get("X-Request-ID")

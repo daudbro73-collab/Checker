@@ -142,6 +142,7 @@ class Settings:
 
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./aml.db")
     REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+    LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
 
     PRICE_PER_CHECK: float = _float("PRICE_PER_CHECK", 1.0)
     SIGNUP_BONUS: float = _float("SIGNUP_BONUS", 1.0)
