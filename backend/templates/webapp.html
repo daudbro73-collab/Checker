@@ -283,6 +283,18 @@
             </div>
 
             <p id="pay-pool-hint" class="text-[10px] text-cyan-500/80 mb-2" data-i18n="pay_pool_hint">Deposit address from pool — assigned on open</p>
+            <!-- Claim code: without it in the memo the transfer cannot be
+                 attributed to this user, and the credit is refused. -->
+            <div id="pay-claim-box" class="hidden bg-amber-500/10 border border-amber-500/40 rounded-xl p-3 mb-3">
+                <div class="flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                        <div class="text-[10px] uppercase tracking-wider text-amber-400 font-bold">Ваш код для memo / комментария</div>
+                        <div id="pay-claim-code" class="font-mono text-base font-bold text-amber-200 tracking-widest">—</div>
+                    </div>
+                    <button type="button" onclick="copyClaimCode()" class="shrink-0 px-2.5 py-1.5 rounded-lg text-amber-300 hover:text-white hover:bg-amber-500/20 text-[11px] font-bold">Копировать</button>
+                </div>
+                <p class="text-[10px] text-amber-300/80 mt-1.5 leading-snug">Обязательно укажите этот код в поле memo / comment при переводе. Без него платёж не будет зачислен автоматически.</p>
+            </div>
             <div class="bg-slate-950 p-3 rounded-xl border border-slate-800 mb-4 flex items-center gap-2">
                 <span id="pay-address" class="flex-1 break-all font-mono text-[11px] text-slate-300 leading-snug">—</span>
                 <button type="button" onclick="copyPayAddress()" class="shrink-0 p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800" title="Copy">
@@ -1727,6 +1739,8 @@
             const product = productEl ? productEl.value : 'pack_20';
             const method = document.getElementById('pay-method')?.value || 'crypto_usdt';
             addrEl.innerText = '…';
+            const claimBoxReset = document.getElementById('pay-claim-box');
+            if (claimBoxReset) claimBoxReset.classList.add('hidden');
             try {
                 const res = await fetch('/payments/create', {
                     method: 'POST',
@@ -1737,6 +1751,13 @@
                 if (!res.ok) throw new Error(data.detail || 'Could not assign deposit address');
                 const inst = data.instructions || {};
                 addrEl.innerText = inst.address || '—';
+                const claimBox = document.getElementById('pay-claim-box');
+                const claimEl = document.getElementById('pay-claim-code');
+                const claim = data.claim_code || inst.claim_code || '';
+                if (claimBox && claimEl) {
+                    claimEl.innerText = claim || '—';
+                    claimBox.classList.toggle('hidden', !claim);
+                }
                 if (hint) {
                     const slot = inst.pool_slot ? ` · slot ${inst.pool_slot}` : '';
                     hint.innerText = tKey('pay_pool_hint') + slot;
@@ -1745,6 +1766,18 @@
             } catch (e) {
                 addrEl.innerText = '—';
                 if (hint) hint.innerText = e.message || 'Pool unavailable';
+            }
+        }
+
+        async function copyClaimCode() {
+            const code = (document.getElementById('pay-claim-code')?.innerText || '').trim();
+            if (!code || code === '—') return;
+            try {
+                await navigator.clipboard.writeText(code);
+                if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('success');
+                alertMsg(tKey('pay_copied') || 'Скопировано');
+            } catch (e) {
+                alertMsg(code);
             }
         }
 

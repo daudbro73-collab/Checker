@@ -11,6 +11,7 @@ from database import Payment, User
 from dependencies import get_current_user, get_db
 from rate_limit import limiter
 from services.chain import ChainService
+from services.deposit_claim import ensure_deposit_ref, verify_claim_code
 from services.deposit_pool import assign_deposit_address, get_active_addresses, pool_status, sync_all_pools
 from services.payment_fulfill import PaymentRejected, verify_and_fulfill_crypto_payment
 from services.payments import get_provider, list_providers, product_catalog, product_price_usd
@@ -142,12 +143,16 @@ async def create_payment(
         res_until_str = None
         if getattr(dep, "reserved_until", None):
             res_until_str = dep.reserved_until.isoformat()
+        # The payer must include this code in the transfer memo; without it the
+        # credit is refused (see confirm_payment).
+        claim_code = ensure_deposit_ref(db, current_user)
         meta.update({
             "deposit_address": dep.address,
             "deposit_slot": getattr(dep, "slot", None),
             "deposit_address_id": getattr(dep, "id", None),
             "expires_in": 300,
             "reserved_until": res_until_str,
+            "claim_code": claim_code,
         })
 
     session = await provider.create_checkout(
@@ -164,6 +169,9 @@ async def create_payment(
         "currency": session.currency,
         "product": session.product,
         "instructions": session.instructions,
+        # The claim code is part of the payment instructions: the payer must put
+        # it in the memo or the deposit cannot be attributed to them.
+        "claim_code": meta.get("claim_code"),
         "message": session.message,
         "enabled": provider.enabled and session.status != "coming_soon",
     }
@@ -228,6 +236,26 @@ async def confirm_payment(
     amount = float(verification.get("amount") or 0)
     if amount <= 0:
         raise HTTPException(status_code=400, detail="Invalid transfer amount")
+
+    # ── Claim-code gate ────────────────────────────────────────────────────
+    # Proving "this tx hit one of our addresses" is not proving "this tx is
+    # yours": tx hashes are public, and there is no user<->wallet link. Without
+    # this check an authenticated user could submit any visible tx hash and be
+    # credited for a stranger's deposit (reproduced: $50 credited to an
+    # attacker from a wallet they did not control).
+    memo = verification.get("memo")
+    if not verify_claim_code(db, current_user, memo):
+        expected = ensure_deposit_ref(db, current_user)
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "This transfer cannot be credited to your account: the claim code "
+                f"{expected} was not found in the transaction memo/comment. "
+                "Crypto top-ups must include your personal code in the memo. "
+                "If you already sent it without the code, contact support with the "
+                "tx hash — the payment is not lost."
+            ),
+        )
 
     product = body.product or "balance"
     try:

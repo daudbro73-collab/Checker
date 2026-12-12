@@ -799,3 +799,184 @@ def test_profile_and_revenue_are_rounded_for_display():
     # Rounding contract: revenue is a clean 2-decimal number, never 0.30000000000000004.
     assert isinstance(stats["revenue_usd"], float)
     assert stats["revenue_usd"] == round(stats["revenue_usd"], 2), stats["revenue_usd"]
+
+
+# ── Deposit claim codes (critical: anyone could claim a stranger's tx) ──────
+
+def test_claim_code_is_unique_and_well_formed():
+    from services.deposit_claim import CLAIM_CODE_ALPHABET, CLAIM_CODE_PREFIX, generate_claim_code
+
+    from services.deposit_claim import extract_claim_code
+
+    seen = set()
+    for _ in range(200):
+        code = generate_claim_code()
+        assert code.startswith(CLAIM_CODE_PREFIX)
+        assert len(code) == len(CLAIM_CODE_PREFIX) + 6
+        assert all(ch in CLAIM_CODE_ALPHABET for ch in code[len(CLAIM_CODE_PREFIX):])
+        # A generated code must be recoverable from the memo wrappers wallets use.
+        for wrapper in (f"{code}", f"Deposit {code}", f"deposit {code.lower()}.", f"ref {code}!"):
+            assert extract_claim_code(wrapper) == code, wrapper
+        seen.add(code)
+    assert len(seen) > 190, "codes must not repeat"
+
+
+def test_claim_code_extraction_accepts_wallet_formats():
+    from services.deposit_claim import extract_claim_code
+
+    # Prefix AML + exactly 6 body characters.
+    assert extract_claim_code("AML7K2QX9") == "AML7K2QX9"
+    assert extract_claim_code("Deposit AML7K2QX9 please") == "AML7K2QX9"
+    assert extract_claim_code("aml7k2qx9") == "AML7K2QX9"
+    assert extract_claim_code("payment ref AML7K2QX9.") == "AML7K2QX9"
+    assert extract_claim_code("AML7K2QX9") == "AML7K2QX9"
+    # Must not match partial or unrelated text.
+    assert extract_claim_code("AML7K2QX") is None, "truncated code must not match"
+    # A longer alphanumeric run is NOT a code: grabbing a prefix would let a
+    # wrong memo validate. Failing closed is the correct behaviour for money.
+    assert extract_claim_code("AML7K2QX9Z") is None
+    assert extract_claim_code("hello world") is None
+    assert extract_claim_code(None) is None
+    assert extract_claim_code("") is None
+
+
+def test_claim_code_verification_requires_exact_match():
+    import uuid
+
+    from database import SessionLocal, User
+    from services.deposit_claim import ensure_deposit_ref, verify_claim_code
+
+    tag = uuid.uuid4().hex[:10]
+    db = SessionLocal()
+    user = User(username=f"claim_{tag}", email=f"claim_{tag}@example.io", hashed_password="x")
+    db.add(user)
+    db.commit()
+    try:
+        code = ensure_deposit_ref(db, user)
+        assert verify_claim_code(db, user, f"Deposit {code}")
+        assert not verify_claim_code(db, user, None)
+        assert not verify_claim_code(db, user, "AMLZZZZZZ")
+        # Same user always gets the same code.
+        assert ensure_deposit_ref(db, user) == code
+    finally:
+        db.close()
+
+
+def test_stranger_tx_hash_cannot_be_credited():
+    """The reproduced attack: a public tx hash must not credit an unrelated user.
+
+    Before the claim-code gate, verification only proved "this transfer hit one
+    of our addresses". An attacker account was credited $50 from a wallet it did
+    not control because tx hashes are public.
+    """
+    import uuid
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    import main
+    from database import Payment, SessionLocal, User
+    from services.deposit_claim import ensure_deposit_ref
+
+    tag = uuid.uuid4().hex[:10]
+    db = SessionLocal()
+    attacker = User(username=f"att_{tag}", email=f"att_{tag}@example.io", hashed_password="x", balance=0.0)
+    db.add(attacker)
+    db.commit()
+    ensure_deposit_ref(db, attacker)
+    attacker_id = attacker.id
+    db.close()
+
+    # Verification succeeds (tx really did hit a pool address) but the memo
+    # carries nothing of the attacker's.
+    fake = {"verified": True, "amount": 50.0, "sender": "TVICTIMWALLET", "currency": "USDT", "memo": None}
+    with patch("routers.payments.ChainService.verify_tx", return_value=fake), \
+         patch("routers.payments._active_address_map", return_value={"TDEP1": None}):
+        resp = TestClient(main.app).post(
+            "/payments/confirm",
+            json={"method": "crypto_usdt", "chain": "TRON", "tx_hash": f"victim_{tag}", "product": "balance"},
+            headers=_auth(attacker_id),
+        )
+
+    assert resp.status_code == 400
+    assert "claim code" in resp.json()["detail"].lower()
+
+    db = SessionLocal()
+    try:
+        assert db.get(User, attacker_id).balance == 0.0, "attacker was credited"
+        assert db.query(Payment).filter(Payment.tx_hash == f"victim_{tag}").first() is None
+    finally:
+        db.close()
+
+
+def test_matching_memo_still_credits_normally():
+    import uuid
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    import main
+    from database import SessionLocal, User
+    from services.deposit_claim import ensure_deposit_ref
+
+    tag = uuid.uuid4().hex[:10]
+    db = SessionLocal()
+    payer = User(username=f"pay_{tag}", email=f"pay_{tag}@example.io", hashed_password="x", balance=0.0)
+    db.add(payer)
+    db.commit()
+    code = ensure_deposit_ref(db, payer)
+    payer_id = payer.id
+    db.close()
+
+    fake = {"verified": True, "amount": 25.0, "sender": "TME", "currency": "USDT", "memo": f"Deposit {code}"}
+    with patch("routers.payments.ChainService.verify_tx", return_value=fake), \
+         patch("routers.payments._active_address_map", return_value={"TDEP1": None}), \
+         patch("services.payment_fulfill.screen_address", return_value={"status": "pass", "reasons": []}):
+        resp = TestClient(main.app).post(
+            "/payments/confirm",
+            json={"method": "crypto_usdt", "chain": "TRON", "tx_hash": f"mine_{tag}", "product": "balance"},
+            headers=_auth(payer_id),
+        )
+
+    assert resp.status_code == 200, resp.text
+
+    db = SessionLocal()
+    try:
+        assert db.get(User, payer_id).balance == 25.0
+    finally:
+        db.close()
+
+
+def test_create_payment_returns_instructions_and_claim_code():
+    """The top-up modal reads both; dropping `instructions` broke the whole UI."""
+    import uuid
+
+    from fastapi.testclient import TestClient
+
+    import main
+    from database import SessionLocal, User
+
+    tag = uuid.uuid4().hex[:10]
+    db = SessionLocal()
+    user = User(username=f"ui_{tag}", email=f"ui_{tag}@example.io", hashed_password="x", balance=0.0)
+    db.add(user)
+    db.commit()
+    uid = user.id
+    db.close()
+
+    # A deposit address must exist for /payments/create to hand out instructions.
+    from unittest.mock import patch
+
+    with patch("routers.payments._resolve_deposit",
+               return_value=type("Dep", (), {"address": "TDEPOSITTEST", "slot": 1, "id": 1,
+                                             "reserved_until": None})()):
+        resp = TestClient(main.app).post(
+            "/payments/create",
+            json={"method": "crypto_usdt", "product": "balance", "chain": "TRON", "amount_usd": 10},
+            headers=_auth(uid),
+        )
+    body = resp.json()
+    assert "instructions" in body, f"top-up instructions missing from response: {sorted(body)}"
+    assert body["instructions"].get("address") == "TDEPOSITTEST"
+    assert body.get("claim_code")
+    assert body["claim_code"].startswith("AML")

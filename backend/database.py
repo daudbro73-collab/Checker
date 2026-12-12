@@ -47,6 +47,11 @@ class User(Base):
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=utcnow)
     referral_code = Column(String, unique=True, index=True, nullable=True)
+    # Per-user reference that the payer MUST put in the transaction memo/comment.
+    # Without it, /payments/confirm could only prove "this tx hit one of our
+    # addresses" — not "this tx is yours" — so anyone holding a public tx hash
+    # could claim someone else's deposit.
+    deposit_ref = Column(String(16), unique=True, index=True, nullable=True)
     referrer_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     subscription_expires_at = Column(DateTime, nullable=True)
     subscription_checks_left = Column(Integer, default=0)

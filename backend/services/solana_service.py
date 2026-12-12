@@ -20,6 +20,9 @@ logger = logging.getLogger("aml.solana_service")
 # Official Solana SPL Stablecoin Mints
 USDT_SOL_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
 USDC_SOL_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+
+#: SPL Memo program — where a payer can leave free text (our claim code).
+MEMO_PROGRAM_ID = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
 TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 
 # Memo spam & phishing filter keywords
@@ -192,6 +195,27 @@ class SolanaService:
             "explorer_url": f"https://solscan.io/account/{address}",
         }
 
+    @staticmethod
+    def _extract_memo(msg: Dict[str, Any]) -> Optional[str]:
+        """Read the SPL Memo instruction's text, if the payer added one.
+
+        Solana memos are a separate instruction whose `parsed` is just the
+        string. jsonParsed encoding gives us that directly.
+        """
+        instructions = msg.get("instructions") or []
+        for ix in instructions:
+            if not isinstance(ix, dict):
+                continue
+            if ix.get("program") == "spl-memo" or ix.get("programId") == MEMO_PROGRAM_ID:
+                parsed = ix.get("parsed")
+                if isinstance(parsed, str):
+                    return parsed.strip() or None
+                if isinstance(parsed, dict):
+                    text = parsed.get("memo") or parsed.get("message")
+                    if isinstance(text, str) and text.strip():
+                        return text.strip()
+        return None
+
     @classmethod
     async def verify_tx(cls, signature: str, expected_dest: str) -> Dict[str, Any]:
         """
@@ -249,6 +273,7 @@ class SolanaService:
                         "amount": diff,
                         "currency": "USDT",
                         "sender": sender,
+                        "memo": cls._extract_memo(msg),
                     }
 
         # 2. Check parsed instructions (spl-token transfer / transferChecked)
@@ -276,6 +301,7 @@ class SolanaService:
                                     "amount": amt,
                                     "currency": "USDT",
                                     "sender": sender,
+                                    "memo": cls._extract_memo(msg),
                                 }
                         except Exception:
                             pass

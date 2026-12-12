@@ -939,6 +939,26 @@ class ChainService:
         return {"verified": False, "error": f"Unsupported chain: {chain}"}
 
     @staticmethod
+    @staticmethod
+    async def _tron_memo(client, tx_hash: str):
+        """Decode the TRON transaction memo (raw_data.data), if any.
+
+        TronGrid returns it hex-encoded. Anything that is not valid UTF-8 is
+        discarded rather than guessed at: a corrupted memo must fail the claim
+        check, not silently pass it.
+        """
+        try:
+            resp = await client.get(f"https://api.trongrid.io/v1/transactions/{tx_hash}", timeout=8.0)
+            if resp.status_code != 200:
+                return None
+            data = (resp.json().get("data") or [{}])[0]
+            raw_hex = ((data.get("raw_data") or {}).get("data") or "")
+            if not raw_hex:
+                return None
+            return bytes.fromhex(raw_hex).decode("utf-8", errors="ignore").strip() or None
+        except Exception:
+            return None
+
     async def _verify_tron_tx(tx_hash: str, expected_dest: str):
         url_events = f"https://api.trongrid.io/v1/transactions/{tx_hash}/events"
         now_ts = datetime.now(timezone.utc).timestamp()
@@ -947,6 +967,9 @@ class ChainService:
                 resp = await client.get(url_events, timeout=8.0)
                 if resp.status_code != 200:
                     return {"verified": False, "error": "Tx events not found"}
+                # The memo lives on the transaction itself, not on the TRC-20
+                # event: raw_data.data is hex-encoded free text.
+                memo = await ChainService._tron_memo(client, tx_hash)
                 for event in (resp.json().get("data") or []):
                     if event.get("event_name") != "Transfer":
                         continue
@@ -973,10 +996,32 @@ class ChainService:
                             "currency": "USDT",
                             "sender": res.get("from") or res.get("0") or "Unknown",
                             "timestamp": tx_time if block_ts_ms else now_ts,
+                            "memo": memo,
                         }
                 return {"verified": False, "error": "No matching official USDT transfer to payment address"}
         except Exception as e:
             return {"verified": False, "error": str(e)}
+
+    @staticmethod
+    def _evm_calldata_text(tx: dict):
+        """Best-effort readable text from an EVM transaction's calldata.
+
+        An ERC-20 `transfer` call is `a9059cbb` + 32-byte address + 32-byte
+        amount, so there is normally nothing to read. We only return text when
+        the payload decodes to printable ASCII, which is what a memo-carrying
+        wallet produces.
+        """
+        raw = tx.get("raw_input") or tx.get("input") or ""
+        if not isinstance(raw, str) or not raw.startswith("0x") or len(raw) < 10:
+            return None
+        try:
+            payload = bytes.fromhex(raw[10:])
+        except ValueError:
+            return None
+        text = payload.decode("ascii", errors="ignore").strip("\x00 ").strip()
+        if text and all(32 <= ord(c) < 127 for c in text):
+            return text
+        return None
 
     @staticmethod
     async def _verify_evm_tx(chain: str, tx_hash: str, expected_dest: str):
@@ -1025,6 +1070,10 @@ class ChainService:
                             "currency": "USDT",
                             "sender": sender.get("hash") if isinstance(sender, dict) else sender,
                             "timestamp": tx_ts,
+                            # ERC-20 transfers have no memo field. Some wallets
+                            # still put free text in calldata; expose it when it
+                            # decodes to ASCII so the claim check can use it.
+                            "memo": ChainService._evm_calldata_text(tx),
                         }
         except Exception as e:
             return {"verified": False, "error": str(e)}
