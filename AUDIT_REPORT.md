@@ -288,3 +288,32 @@ smoke API (21 endpoints)             →  21/21 expected status codes
 | Реферальный фарм на регистрации | баланс 1.0 → 4.0 за 3 аккаунта | баланс не меняется |
 | `/report` temp-PDF | файлы копились в `/tmp` | 0 файлов после ответа |
 | `/docs` в production | 200 | 404 |
+
+---
+
+# Итерация 2: деплой и наблюдаемость (после зелёного CI)
+
+Первый прогон CI после «фикса» порядка шагов всё равно падал на `alembic upgrade head`.
+Причина оказалась не в порядке шагов (это был отдельный, реально существовавший баг),
+а в том, что миграции **вообще не могли запуститься в Docker**:
+
+| # | Баг | Как проявлялся | Фикс |
+|---|---|---|---|
+| D1 | `alembic/env.py` делал `from database import Base`, но консольный `alembic` не кладёт cwd в `sys.path` (это делает только `python -m alembic`) | `ModuleNotFoundError: No module named 'database'`; `docker-compose` (`alembic upgrade head && uvicorn`) падал **до старта API** — любой Docker-деплой был мёртв | cwd добавляется в `sys.path` в `env.py` |
+| D2 | `script_location = alembic` зависел от текущей директории | падало при запуске из другого cwd | `%(here)s/alembic` |
+| D3 | `create_all()` на импорте `main` | схема зависела от порядка импорта → `table users already exists` | схемой владеет только Alembic; добавлен CI-guard «импорт не создаёт таблицы» |
+| D4 | healthcheck бота = `sys.exit(0)` | мёртвый бот «healthy» | `healthcheck_bot.py` + `bot:heartbeat` |
+| D5 | `_beat()` вызывался только в treasury-цикле (по умолчанию раз в **сутки**) | живой воркер становился `unhealthy` через 5 минут | отдельный `heartbeat_loop()` (60 с) |
+| D6 | у `aml-bot` не было `REDIS_URL` | heartbeat писался в память контейнера → healthcheck не мог его увидеть; кэш бота изолирован | общий Redis + `depends_on: service_healthy` |
+| D7 | `/health` отдавал **200** при мёртвой БД (`status: degraded`) | `curl -f` считал API здоровым, `depends_on` поднимал бота/воркер к мёртвой БД | 503 при недоступной БД |
+| D8 | `bcrypt` был доступен только через extra `passlib[bcrypt]` | при пине транзитивных зависимостей extra теряется → `MissingBackendError`, регистрация/логин падают | `bcrypt` указан явно |
+| D9 | `requirements_full.txt` противоречил `requirements.txt` (fastapi 0.129 при `<0.116`), но именно его ставил `PA_INSTRUCTIONS.md` | деплой по инструкции поднимал несовместимые starlette/uvicorn | удалены `requirements_full/deploy`; один `requirements.lock`, Docker и CI ставят его |
+| D10 | CI ставил `requirements.txt`, а прод — lock | деплой-путь не тестировался (именно поэтому D8 прошёл незамеченным) | CI ставит lock + guard на расхождение версий |
+
+Дополнительно: `datetime.utcnow()` (48 вызовов) заменён на `time_utils.utcnow()`;
+наружу даты уходят через `iso_utc()` с явным `+00:00` (раньше `expires_at` share-ссылки
+уходил без таймзоны и клиент читал его как локальное время); request-id + access-лог на
+каждый запрос; `on_event("startup")` → `lifespan`; CSP (enforce в prod, report-only в dev).
+
+Проверено: чистый venv по `requirements.lock` → import app, консольный `alembic upgrade head`,
+**98 тестов**, pyflakes 0. CI — зелёный.
