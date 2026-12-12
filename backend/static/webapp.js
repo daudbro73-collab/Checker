@@ -1752,7 +1752,7 @@
             if (skipBtn) {
                 skipBtn.classList.remove('hidden');
                 skipBtn.textContent = t.graph_skip || 'Skip';
-                skipBtn.onclick = () => window._graphRevealSkip && window._graphRevealSkip();
+                skipBtn.dataset.action = 'graph-reveal-skip';
             }
             setStatus(t.graph_scanning || 'scanning', true);
             runNext();
@@ -1864,7 +1864,8 @@
                 'copy-ref-link': () => copyRefLink(),
                 'paste-address': () => pasteAddressIntoField(),
                 'rerun-check': (el) => rerunCheck(el.dataset.chain, el.dataset.address),
-                'remove-monitor': (el) => removeMonitor(Number(el.dataset.monitorId))
+                'remove-monitor': (el) => removeMonitor(Number(el.dataset.monitorId)),
+                'graph-reveal-skip': () => { if (window._graphRevealSkip) window._graphRevealSkip(); }
             };
 
             document.addEventListener('click', (ev) => {

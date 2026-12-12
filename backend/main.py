@@ -138,49 +138,26 @@ def _csp_header_and_policy():
     highest-impact attack here; a CSP is the layer that stops it even when an
     escaping bug slips through. The policy allows exactly the third parties the
     templates use (Tailwind CDN, Google Fonts, flagcdn, crypto icon CDN,
-    Telegram) and keeps 'unsafe-inline' for script-src because the pages carry
-    inline event handlers and inline bootstrap scripts.
+    Telegram).
+
+    script-src has no 'unsafe-inline': as of the inline-code migration, every
+    page loads its JavaScript from /static and every interaction goes through a
+    delegated listener, so inline scripts and inline handlers are neither used
+    nor permitted. style-src keeps 'unsafe-inline' because the templates still
+    carry a few style="" attributes and Tailwind injects styles at runtime.
 
     Enforced in production, report-only elsewhere: enforcing in dev would break
     local work the moment anyone adds an asset host.
     """
-    common = [
-        "default-src 'self'",
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-        "font-src 'self' data: https://fonts.gstatic.com",
-        "img-src 'self' data: https://flagcdn.com https://raw.githubusercontent.com",
-        "connect-src 'self'",
-        "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org",
-        "base-uri 'self'",
-        "form-action 'self'",
-        "object-src 'none'",
-    ]
     policy = "; ".join(
         [
-            # Inline scripts and inline event handlers still exist in the two big
-            # pages (index/webapp), so 'unsafe-inline' is required there. Pages
-            # that have been cleaned up get STRICT_CSP below instead.
-            "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com "
+            # No 'unsafe-inline' here: index/webapp/verify were migrated so that
+            # every handler is a delegated listener and every script is served
+            # from /static. Keep it that way — an inline script or an onclick
+            # added later will be blocked by the browser, which is the point.
+            "script-src 'self' https://cdn.tailwindcss.com "
             "https://cdnjs.cloudflare.com https://telegram.org",
-        ]
-        + common
-    )
-    enforce = settings.is_production or settings.CSP_ENFORCE
-    header = "Content-Security-Policy" if enforce else "Content-Security-Policy-Report-Only"
-    return header, policy
-
-
-#: Pages that contain no inline <script> and no inline event handlers can be
-#: served under a policy that actually blocks injected scripts. Listing them
-#: explicitly (rather than guessing) means adding inline code to one of these
-#: pages fails loudly in CSP reports instead of silently being allowed.
-CSP_STRICT_PATHS = ("/p/", "/admin", "/health", "/docs", "/openapi.json")
-
-
-def _strict_csp_policy() -> str:
-    return "; ".join(
-        [
-            "script-src 'self' https://cdn.tailwindcss.com https://telegram.org",
+            "default-src 'self'",
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
             "font-src 'self' data: https://fonts.gstatic.com",
             "img-src 'self' data: https://flagcdn.com https://raw.githubusercontent.com",
@@ -189,9 +166,11 @@ def _strict_csp_policy() -> str:
             "base-uri 'self'",
             "form-action 'self'",
             "object-src 'none'",
-            "default-src 'self'",
         ]
     )
+    enforce = settings.is_production or settings.CSP_ENFORCE
+    header = "Content-Security-Policy" if enforce else "Content-Security-Policy-Report-Only"
+    return header, policy
 
 
 @app.middleware("http")
@@ -209,8 +188,6 @@ async def _security_headers(request: Request, call_next):
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
         )
     csp_header, csp_value = _csp_header_and_policy()
-    if request.url.path.startswith(CSP_STRICT_PATHS):
-        csp_value = _strict_csp_policy()
     response.headers.setdefault(csp_header, csp_value)
     return response
 
