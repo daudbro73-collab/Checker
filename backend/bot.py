@@ -3,11 +3,14 @@ import asyncio
 import logging
 import re
 
+from datetime import datetime, timezone
+
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
 from config import get_settings
+from services.redis_client import cache_set
 
 logging.basicConfig(level=logging.INFO)
 settings = get_settings()
@@ -171,9 +174,38 @@ async def process_successful_payment(message: types.Message):
         db.close()
 
 
+BOT_HEARTBEAT_KEY = "bot:heartbeat"
+BOT_HEARTBEAT_TTL = 600
+
+
+def _beat() -> None:
+    """Liveness marker read by healthcheck_bot.py."""
+    try:
+        cache_set(BOT_HEARTBEAT_KEY, datetime.now(timezone.utc).isoformat(), ttl_seconds=BOT_HEARTBEAT_TTL)
+    except Exception:
+        logging.debug("bot heartbeat write failed", exc_info=True)
+
+
+async def heartbeat_loop(stop_event: asyncio.Event, interval: int = 60) -> None:
+    while not stop_event.is_set():
+        _beat()
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval)
+        except asyncio.TimeoutError:
+            pass
+
+
 async def main():
     print("Bot started...")
-    await dp.start_polling(bot)
+    stop_event = asyncio.Event()
+    _beat()
+    beat_task = asyncio.create_task(heartbeat_loop(stop_event), name="bot_heartbeat")
+    try:
+        await dp.start_polling(bot)
+    finally:
+        stop_event.set()
+        beat_task.cancel()
+        await asyncio.gather(beat_task, return_exceptions=True)
 
 
 if __name__ == "__main__":

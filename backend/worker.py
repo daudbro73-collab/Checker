@@ -36,6 +36,22 @@ def _handle_signal(sig_name: str) -> None:
     _shutdown_event.set()
 
 
+async def heartbeat_loop():
+    """Keep worker:heartbeat fresh regardless of how long other loops sleep.
+
+    The treasury loop can sleep up to 24h (TREASURY_SCREEN_INTERVAL_SECONDS), so
+    beating only from inside it made the container healthcheck report
+    `unhealthy` on a perfectly healthy worker.
+    """
+    interval = int(os.getenv("WORKER_HEARTBEAT_INTERVAL_SECONDS", "60"))
+    while not _shutdown_event.is_set():
+        _beat()
+        try:
+            await asyncio.wait_for(_shutdown_event.wait(), timeout=interval)
+        except asyncio.TimeoutError:
+            pass
+
+
 async def treasury_loop():
     interval = int(os.getenv("TREASURY_SCREEN_INTERVAL_SECONDS", "86400"))
     while not _shutdown_event.is_set():
@@ -79,6 +95,7 @@ async def main():
         asyncio.create_task(worker_loop(interval_seconds=sync_interval), name="sync_worker"),
         asyncio.create_task(treasury_loop(), name="treasury_loop"),
         asyncio.create_task(monitor_loop(), name="monitor_loop"),
+        asyncio.create_task(heartbeat_loop(), name="heartbeat_loop"),
     ]
     # Wait until shutdown signal received
     await _shutdown_event.wait()
