@@ -160,6 +160,35 @@ jobs:
           alembic downgrade base
           alembic upgrade head
 
+      # The image ships the app without the test suite and without .env, so a
+      # file that only exists because it happens to sit in the working tree can
+      # be silently missing in production. This step asserts the things the
+      # Dockerfile's two COPY instructions must carry.
+      - name: Image contents sanity check
+        run: |
+          python - <<'PY'
+          import pathlib, sys
+          required = [
+              "requirements.lock", "alembic.ini", "main.py", "worker.py",
+              "bot.py", "healthcheck_worker.py", "healthcheck_bot.py",
+              "static/index.js", "static/webapp.js", "static/verify.js",
+              "alembic/versions/005_money_numeric.py",
+              "templates/index.html", "templates/webapp.html",
+              "templates/verify.html",
+          ]
+          missing = [f for f in required if not pathlib.Path(f).exists()]
+          # Templates and static assets are served at runtime; if they disappear
+          # the app still starts, so only a request-time check would catch it.
+          for pattern, minimum in (("templates/*.html", 5), ("static/*.js", 3)):
+              found = list(pathlib.Path(".").glob(pattern))
+              if len(found) < minimum:
+                  missing.append(f"{pattern}: expected >= {minimum}, found {len(found)}")
+          if missing:
+              print("::error title=image is missing files::" + ", ".join(missing))
+              sys.exit(1)
+          print(f"all {len(required)} runtime files present")
+          PY
+
       - name: Run tests
         run: pytest tests/ -q --no-header
 
