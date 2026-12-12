@@ -1330,6 +1330,56 @@
                 .catch(() => {});
         }
 
+        // A token in localStorage proves nothing — it may be a week-old string.
+        // Ask the server once; a 401 means "log in again", not "keep using it".
+        async function isTokenValid(token) {
+            try {
+                const res = await fetch('/auth/me', { headers: { 'Authorization': `Bearer ${token}` } });
+                return res.ok;
+            } catch (e) {
+                return false;
+            }
+        }
+
+        // Re-authenticate with the Telegram signature. A Mini App can always do
+        // this: Telegram hands initData to the page on every open, and the
+        // backend re-checks the HMAC. So a short-lived access token costs the
+        // user nothing — no "session expired, log in again" screen.
+        async function renewTelegramToken() {
+            const tgApp = window.Telegram && window.Telegram.WebApp;
+            const initData = tgApp && tgApp.initData ? tgApp.initData : '';
+            if (!initData) return null;
+            try {
+                const res = await fetch('/auth/telegram?init_data=' + encodeURIComponent(initData), { method: 'POST' });
+                if (!res.ok) return null;
+                const data = await res.json();
+                authToken = data.access_token;
+                localStorage.setItem('token', data.access_token);
+                localStorage.setItem('access_token', data.access_token);
+                return authToken;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        // Telegram emits 'activated' when the Mini App is reopened from the
+        // background. Without this, a user returning after a day would still be
+        // holding a token that expired while the app was suspended.
+        (function scheduleTokenRefresh() {
+            const tgApp = window.Telegram && window.Telegram.WebApp;
+            if (!tgApp || !tgApp.onEvent) return;
+            tgApp.onEvent('activated', () => { renewTelegramToken(); });
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible') renewTelegramToken();
+            });
+        })();
+
+        function forgetToken() {
+            authToken = null;
+            localStorage.removeItem('token');
+            localStorage.removeItem('access_token');
+        }
+
         let initPromise = null;
         async function initApp() {
             if (initPromise) return initPromise;
@@ -1350,18 +1400,27 @@
                         return authToken;
                     } else {
                         const storedToken = localStorage.getItem('access_token') || localStorage.getItem('token');
-                        if(storedToken) {
+                        if(storedToken && await isTokenValid(storedToken)) {
                             authToken = storedToken;
                             await refreshProfileUser();
                             await refreshRecentScans();
                             return authToken;
                         }
+                        forgetToken();
                     }
                 } catch(e) { 
                     console.error("Auth error:", e);
+                    // Do NOT blindly reuse a stored token: it expires after 7 days
+                    // and a dead token only produces 401s until the user clears
+                    // localStorage by hand. Verify it first, and fall back to a
+                    // fresh Telegram login when it no longer works.
                     const storedToken = localStorage.getItem('access_token') || localStorage.getItem('token');
-                    if(storedToken) authToken = storedToken;
-                    return authToken;
+                    if (storedToken && await isTokenValid(storedToken)) {
+                        authToken = storedToken;
+                        return authToken;
+                    }
+                    forgetToken();
+                    return null;
                 } finally {
                     initPromise = null;
                 }
@@ -1373,6 +1432,23 @@
         function authHeaders() {
             const token = authToken || localStorage.getItem('token') || localStorage.getItem('access_token');
             return token ? { 'Authorization': `Bearer ${token}` } : {};
+        }
+
+        // Every authenticated call goes through here. On 401 the token is stale
+        // (7-day expiry, device clock skew, key rotation): renew it from the
+        // Telegram signature and retry exactly once. Without this the user sees
+        // "unauthorized" and has to clear storage by hand.
+        async function apiFetch(url, options = {}) {
+            const opts = { ...options, headers: { ...(options.headers || {}), ...authHeaders() } };
+            let res = await fetch(url, opts);
+            if (res.status === 401) {
+                const renewed = await renewTelegramToken();
+                if (renewed) {
+                    opts.headers = { ...(options.headers || {}), 'Authorization': `Bearer ${renewed}` };
+                    res = await fetch(url, opts);
+                }
+            }
+            return res;
         }
 
         function hideAllMainViews() {
