@@ -5,6 +5,7 @@ import secrets
 import tempfile
 import time
 import uuid
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Optional
 from time_utils import iso_utc, utcnow
@@ -54,7 +55,28 @@ _docs_kwargs = (
     if settings.is_production
     else {}
 )
-app = FastAPI(title="AML Guard API", version="1.0.0", **_docs_kwargs)
+def _bootstrap_deposit_pool() -> None:
+    """Sync active deposit addresses from env on boot."""
+    try:
+        from database import SessionLocal
+        from services.deposit_pool import sync_all_pools
+        db = SessionLocal()
+        try:
+            sync_all_pools(db)
+        finally:
+            db.close()
+    except Exception as e:
+        logging.getLogger("app").warning("deposit pool bootstrap: %s", e)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Startup/shutdown hooks (replaces the deprecated @app.on_event API)."""
+    _bootstrap_deposit_pool()
+    yield
+
+
+app = FastAPI(title="AML Guard API", version="1.0.0", lifespan=lifespan, **_docs_kwargs)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
@@ -130,21 +152,6 @@ async def _security_headers(request: Request, call_next):
 #   * production / docker-compose: `alembic upgrade head` before uvicorn
 #   * local dev / tests:           `alembic upgrade head` (or rely on tests/fixtures)
 # `database.init_db()` remains available for ad-hoc scripts and legacy paths.
-
-
-@app.on_event("startup")
-def _bootstrap_deposit_pool():
-    """Sync active deposit addresses from env on boot."""
-    try:
-        from database import SessionLocal
-        from services.deposit_pool import sync_all_pools
-        db = SessionLocal()
-        try:
-            sync_all_pools(db)
-        finally:
-            db.close()
-    except Exception as e:
-        print(f"deposit pool bootstrap: {e}")
 
 
 app.include_router(auth.router)
