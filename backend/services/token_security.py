@@ -2,8 +2,8 @@
 Detects Fake USDT / Clone tokens, Honeypots, and malicious mint authorities.
 """
 from typing import List, Dict, Any, Optional
-import httpx
 import logging
+from services.http_client import get_http_client
 
 logger = logging.getLogger("aml.token_security")
 
@@ -128,39 +128,39 @@ async def check_goplus_token_security(chain: str, contract_address: str) -> Opti
 
     url = f"https://api.gopluslabs.io/api/v1/token_security/{chain_id}?contract_addresses={contract_address.lower()}"
     try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(url, timeout=5.0)
-            if resp.status_code != 200:
-                return None
-            data = resp.json().get("result", {}) or {}
-            addr_data = data.get(contract_address.lower()) or {}
-            if not addr_data:
-                return None
+        client = get_http_client()
+        resp = await client.get(url, timeout=5.0)
+        if resp.status_code != 200:
+            return None
+        data = resp.json().get("result", {}) or {}
+        addr_data = data.get(contract_address.lower()) or {}
+        if not addr_data:
+            return None
 
-            is_honeypot = str(addr_data.get("is_honeypot", "0")) == "1"
-            is_mintable = str(addr_data.get("is_mintable", "0")) == "1"
-            buy_tax = float(addr_data.get("buy_tax", 0) or 0)
-            sell_tax = float(addr_data.get("sell_tax", 0) or 0)
-            cannot_sell_all = str(addr_data.get("cannot_sell_all", "0")) == "1"
+        is_honeypot = str(addr_data.get("is_honeypot", "0")) == "1"
+        is_mintable = str(addr_data.get("is_mintable", "0")) == "1"
+        buy_tax = float(addr_data.get("buy_tax", 0) or 0)
+        sell_tax = float(addr_data.get("sell_tax", 0) or 0)
+        cannot_sell_all = str(addr_data.get("cannot_sell_all", "0")) == "1"
 
-            risks = []
-            if is_honeypot:
-                risks.append("Honeypot (невозможно продать)")
-            if is_mintable:
-                risks.append("Открытый минт (эмитент может печатать токены)")
-            if sell_tax > 0.15:
-                risks.append(f"Грабительская комиссия на продажу ({sell_tax * 100:.0f}%)")
-            if cannot_sell_all:
-                risks.append("Ограничение на продажу всего объема")
+        risks = []
+        if is_honeypot:
+            risks.append("Honeypot (невозможно продать)")
+        if is_mintable:
+            risks.append("Открытый минт (эмитент может печатать токены)")
+        if sell_tax > 0.15:
+            risks.append(f"Грабительская комиссия на продажу ({sell_tax * 100:.0f}%)")
+        if cannot_sell_all:
+            risks.append("Ограничение на продажу всего объема")
 
-            return {
-                "is_honeypot": is_honeypot,
-                "is_mintable": is_mintable,
-                "buy_tax": buy_tax,
-                "sell_tax": sell_tax,
-                "risks": risks,
-                "safe": len(risks) == 0,
-            }
+        return {
+            "is_honeypot": is_honeypot,
+            "is_mintable": is_mintable,
+            "buy_tax": buy_tax,
+            "sell_tax": sell_tax,
+            "risks": risks,
+            "safe": len(risks) == 0,
+        }
     except Exception as e:
         logger.debug("GoPlus token security check failed for %s: %s", contract_address, e)
         return None

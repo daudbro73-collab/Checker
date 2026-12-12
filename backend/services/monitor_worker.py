@@ -10,11 +10,11 @@ from datetime import timedelta
 from time_utils import utcnow
 import logging
 
-import httpx
 
 from config import get_settings
 from database import AddressMonitor, SessionLocal, User
 from services.analysis import analyze_wallet
+from services.http_client import get_http_client
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -25,13 +25,13 @@ async def _notify_telegram(telegram_id: int, text: str) -> bool:
         return False
     url = f"https://api.telegram.org/bot{settings.BOT_TOKEN}/sendMessage"
     try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(
-                url,
-                json={"chat_id": telegram_id, "text": text, "disable_web_page_preview": True},
-                timeout=10.0,
-            )
-            return resp.status_code == 200
+        client = get_http_client()
+        resp = await client.post(
+            url,
+            json={"chat_id": telegram_id, "text": text, "disable_web_page_preview": True},
+            timeout=10.0,
+        )
+        return resp.status_code == 200
     except Exception as e:
         logger.warning("[monitor] telegram notify failed: %s", e)
         return False

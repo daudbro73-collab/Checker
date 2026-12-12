@@ -74,6 +74,11 @@ async def lifespan(_app: FastAPI):
     """Startup/shutdown hooks (replaces the deprecated @app.on_event API)."""
     _bootstrap_deposit_pool()
     yield
+    # Release pooled connections cleanly so reloads in dev and container
+    # restarts do not leave sockets to the explorers half-open.
+    from services.http_client import close_http_client
+
+    await close_http_client()
 
 
 app = FastAPI(title="AML Guard API", version="1.0.0", lifespan=lifespan, **_docs_kwargs)

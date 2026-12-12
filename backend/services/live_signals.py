@@ -2,9 +2,9 @@
 import json
 from typing import Any
 
-import httpx
 
 from services.redis_client import cache_get, cache_set
+from services.http_client import get_http_client
 
 USDT_ETH = "0xdac17f958d2ee523a2206206994597c13d831ec7"
 USDT_BSC = "0x55d398326f99059ff775485246999027b3197955"
@@ -55,19 +55,19 @@ async def _goplus_check(chain: str, address: str):
         return None
 
     try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(url, timeout=6.0)
-            if resp.status_code != 200:
-                return None
-            data = resp.json()
-            result = data.get("result") or {}
-            if isinstance(result, dict) and address.lower() in {k.lower() for k in result.keys()}:
-                # Some responses nest by address
-                for k, v in result.items():
-                    if k.lower() == address.lower() and isinstance(v, dict):
-                        return v
-            if isinstance(result, dict):
-                return result
+        client = get_http_client()
+        resp = await client.get(url, timeout=6.0)
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        result = data.get("result") or {}
+        if isinstance(result, dict) and address.lower() in {k.lower() for k in result.keys()}:
+            # Some responses nest by address
+            for k, v in result.items():
+                if k.lower() == address.lower() and isinstance(v, dict):
+                    return v
+        if isinstance(result, dict):
+            return result
     except Exception:
         return None
     return None
@@ -96,14 +96,14 @@ async def _eth_is_blacklisted(address: str) -> bool:
         "method": "eth_call",
         "params": [{"to": USDT_ETH, "data": data}, "latest"],
     }
-    async with httpx.AsyncClient() as client:
-        resp = await client.post("https://rpc.ankr.com/eth", json=payload, timeout=6.0)
-        if resp.status_code != 200:
-            return False
-        result = (resp.json() or {}).get("result", "0x")
-        if not result or result == "0x":
-            return False
-        return int(result, 16) != 0
+    client = get_http_client()
+    resp = await client.post("https://rpc.ankr.com/eth", json=payload, timeout=6.0)
+    if resp.status_code != 200:
+        return False
+    result = (resp.json() or {}).get("result", "0x")
+    if not result or result == "0x":
+        return False
+    return int(result, 16) != 0
 
 
 async def _bsc_is_blacklisted(address: str) -> bool:
@@ -116,14 +116,14 @@ async def _bsc_is_blacklisted(address: str) -> bool:
         "method": "eth_call",
         "params": [{"to": USDT_BSC, "data": data}, "latest"],
     }
-    async with httpx.AsyncClient() as client:
-        resp = await client.post("https://rpc.ankr.com/bsc", json=payload, timeout=6.0)
-        if resp.status_code != 200:
-            return False
-        result = (resp.json() or {}).get("result", "0x")
-        if not result or result == "0x":
-            return False
-        return int(result, 16) != 0
+    client = get_http_client()
+    resp = await client.post("https://rpc.ankr.com/bsc", json=payload, timeout=6.0)
+    if resp.status_code != 200:
+        return False
+    result = (resp.json() or {}).get("result", "0x")
+    if not result or result == "0x":
+        return False
+    return int(result, 16) != 0
 
 
 async def _tron_is_blacklisted(address: str) -> bool:
@@ -133,24 +133,24 @@ async def _tron_is_blacklisted(address: str) -> bool:
     # Alternative: Trongrid /v1/accounts does not expose blacklist.
     # Use solidty-style via fullnode with hex owner.
     try:
-        async with httpx.AsyncClient() as client:
-            # Convert base58 address using trongrid getaccount — if frozen USDT often 0
-            # Try contract constant call with visible addresses
-            resp = await client.post(url, json={
-                "owner_address": address,
-                "contract_address": USDT_TRON,
-                "function_selector": "isBlackListed(address)",
-                "parameter": _tron_address_param_placeholder(address),
-                "visible": True,
-            }, timeout=6.0)
-            if resp.status_code != 200:
-                return False
-            data = resp.json()
-            # constant_result is hex list
-            cr = data.get("constant_result") or []
-            if not cr:
-                return False
-            return int(cr[0], 16) != 0
+        client = get_http_client()
+        # Convert base58 address using trongrid getaccount — if frozen USDT often 0
+        # Try contract constant call with visible addresses
+        resp = await client.post(url, json={
+            "owner_address": address,
+            "contract_address": USDT_TRON,
+            "function_selector": "isBlackListed(address)",
+            "parameter": _tron_address_param_placeholder(address),
+            "visible": True,
+        }, timeout=6.0)
+        if resp.status_code != 200:
+            return False
+        data = resp.json()
+        # constant_result is hex list
+        cr = data.get("constant_result") or []
+        if not cr:
+            return False
+        return int(cr[0], 16) != 0
     except Exception:
         return False
 

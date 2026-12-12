@@ -1027,3 +1027,67 @@ def test_verify_tx_multi_survives_explorer_errors():
     result = asyncio.run(run())
     assert result["verified"] is False
     assert "No matching transfer" in result["error"]
+
+
+def test_shared_http_client_reuses_connections():
+    """Outbound calls must reuse sockets, not handshake on every request.
+
+    Every service used to create its own httpx.AsyncClient(), and a client owns a
+    connection pool — so each call paid a fresh TCP+TLS handshake to a host we
+    had just talked to.
+
+    The test server must speak HTTP/1.1 and send Content-Length: a naive handler
+    closes the socket after each response, which looks like "no reuse" even when
+    the client is pooling correctly.
+    """
+    import http.server
+    import socketserver
+    import threading
+
+    connections = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    class CountingServer(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
+
+        def verify_request(self, request, client_address):
+            connections.append(client_address)
+            return True
+
+    server = CountingServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        async def run():
+            from services.http_client import close_http_client, get_http_client
+
+            client = get_http_client()
+            for _ in range(5):
+                resp = await client.get(f"http://127.0.0.1:{port}/x")
+                assert resp.status_code == 200
+            await close_http_client()
+
+        asyncio_run(run())
+    finally:
+        server.shutdown()
+
+    assert len(connections) == 1, f"expected one pooled connection, got {len(connections)}"
+
+
+def asyncio_run(coro):
+    import asyncio
+
+    return asyncio.run(coro)
