@@ -739,3 +739,63 @@ def test_wsgi_entrypoint_is_callable_by_a_wsgi_server():
     assert b'"status"' in body
     header_names = {h[0].lower() for h in result["headers"]}
     assert "x-request-id" in header_names, "middleware chain must survive the WSGI hop"
+
+
+def test_sql_credits_do_not_leave_float_noise_in_balance():
+    """Money is stored as Float; SQL increments must round, not accumulate noise.
+
+    Three consecutive atomic credits of 0.1/0.2/0.07 left 0.37000000000000005 in
+    the row, which then reached users through /auth/me and admin reports.
+    """
+    import uuid
+
+    from database import SessionLocal, User
+    from services.payment_fulfill import _increment_user
+
+    tag = uuid.uuid4().hex[:10]
+    db = SessionLocal()
+    user = User(username=f"noise_{tag}", email=f"noise_{tag}@example.io",
+                hashed_password="x", balance=0.0)
+    db.add(user)
+    db.commit()
+    uid = user.id
+    try:
+        for amount in (0.1, 0.2, 0.07):
+            _increment_user(db, uid, "balance", amount)
+            db.commit()
+        db.expire_all()
+        assert db.get(User, uid).balance == 0.37
+    finally:
+        db.close()
+
+
+def test_profile_and_revenue_are_rounded_for_display():
+    import uuid
+
+    from fastapi.testclient import TestClient
+
+    import main
+    from database import Payment, SessionLocal, User
+
+    tag = uuid.uuid4().hex[:10]
+    db = SessionLocal()
+    admin = User(username=f"round_{tag}", email=f"round_{tag}@example.io",
+                 hashed_password="x", is_admin=True, balance=0.30000000000000004)
+    db.add(admin)
+    db.commit()
+    admin_id = admin.id
+    # revenue_usd is a global SUM, so give this payment an unmistakable amount
+    # instead of relying on a clean database: earlier tests leave payments behind.
+    db.add(Payment(user_id=admin_id, amount=0.1, status="completed", tx_hash=f"r{tag}a"))
+    db.add(Payment(user_id=admin_id, amount=0.2, status="completed", tx_hash=f"r{tag}b"))
+    db.commit()
+    db.close()
+
+    client = TestClient(main.app)
+    auth = _auth(admin_id)
+    me = client.get("/auth/me", headers=auth).json()
+    assert me["balance"] == 0.3, me["balance"]
+    stats = client.get("/admin/stats", headers=auth).json()
+    # Rounding contract: revenue is a clean 2-decimal number, never 0.30000000000000004.
+    assert isinstance(stats["revenue_usd"], float)
+    assert stats["revenue_usd"] == round(stats["revenue_usd"], 2), stats["revenue_usd"]

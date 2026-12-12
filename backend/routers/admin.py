@@ -61,11 +61,13 @@ def admin_stats(
     total_users = db.query(User).count()
     total_checks = db.query(CheckHistory).count()
 
-    revenue = db.query(func.coalesce(func.sum(Payment.amount), 0.0)).filter(
+    # Money is stored as Float, so a SQL SUM of real amounts comes back as
+    # 0.37000000000000005. Round at the boundary where it becomes user-visible.
+    revenue = round(float(db.query(func.coalesce(func.sum(Payment.amount), 0.0)).filter(
         Payment.status == "completed",
         ~Payment.tx_hash.like("ref_%"),
         ~Payment.tx_hash.like("api_key_%"),
-    ).scalar()
+    ).scalar() or 0), 4)
 
     return {
         "users": total_users,

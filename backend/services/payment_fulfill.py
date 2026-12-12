@@ -15,6 +15,9 @@ from time_utils import utcnow
 
 settings = get_settings()
 
+# Columns that hold currency; kept at 4 decimal places (see _increment_user).
+MONEY_COLUMNS = {"balance"}
+
 
 def _increment_user(db: Session, user_id: int, column: str, delta: float) -> None:
     """Add `delta` to a user column in a single UPDATE.
@@ -22,9 +25,16 @@ def _increment_user(db: Session, user_id: int, column: str, delta: float) -> Non
     Doing this as read-modify-write in Python loses increments when two requests
     load the row before either commits (verified: two parallel pack_10 credits
     produced 10 checks instead of 20). The arithmetic stays in the database.
+
+    Money columns are rounded to 4 decimals in the same statement. Stored as
+    Float, three consecutive SQL credits of 0.1/0.2/0.07 leave
+    0.37000000000000005 in the row; SQLite/Postgres ROUND keeps the value clean
+    without pulling it back into Python (which would reintroduce the race).
     """
     col = getattr(User, column)
     expr = func.coalesce(col, 0) + delta
+    if column in MONEY_COLUMNS:
+        expr = func.round(expr, 4)
     db.query(User).filter(User.id == user_id).update(
         {col: expr}, synchronize_session=False
     )
