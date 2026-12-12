@@ -198,7 +198,10 @@ Checker/
 │   │   ├── deposit_pool.py   # Rotating address pool
 │   │   └── payments/         # Stars + provider adapters
 │   ├── alembic/              # DB migrations (versioned)
-│   ├── tests/                # 12 pytest modules
+│   ├── tests/                # pytest modules
+│   ├── static/               # JS bundles (no inline script in templates)
+│   │   ├── index.js          # Landing page logic
+│   │   └── webapp.js         # Mini App logic
 │   └── templates/
 │       ├── webapp.html       # Telegram Mini App (Cytoscape)
 │       └── index.html        # Public landing page
@@ -217,6 +220,9 @@ Checker/
 - Rate limiting per real IP (SlowAPI + Cloudflare CF-Connecting-IP header)
 - CORS restricted to explicit origin list
 - Security headers on every response (nosniff, frame options, referrer policy, HSTS in production)
+- Strict CSP without `'unsafe-inline'` in `script-src`: all page JavaScript is served from
+  `/static/*.js` and every interaction goes through delegated `data-action` listeners, so
+  an injected inline script or `onclick` is blocked by the browser rather than merely escaped
 - OpenAPI docs disabled in production
 - Rate limiting on all auth/payment/check/verify endpoints
 - `X-Forwarded-For` honoured only from `TRUSTED_PROXIES` (no IP spoofing of free checks)
@@ -238,7 +244,7 @@ CI runs the same suite on every push via `.github/workflows/ci.yml`:
 `requirements.lock` and fails if `requirements.txt` resolves to different
 versions, so the deploy path is the one that gets tested.
 
-Covers: Stars fulfillment idempotency · Stars↔USD conversion · USDT payment sessions · JWT auth flow · HMAC Telegram validation · graph expansion depth · deposit pool rotation · billing deductions
+Covers: Stars fulfillment idempotency · Stars↔USD conversion · USDT payment sessions · JWT auth flow · HMAC Telegram validation · graph expansion depth · deposit pool rotation · billing deductions · deposit claim attribution · shared HTTP client reuse · strict CSP (no inline handlers/scripts may return)
 
 ---
 
