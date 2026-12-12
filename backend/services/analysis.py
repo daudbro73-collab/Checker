@@ -3,6 +3,7 @@ import json
 import logging
 from datetime import datetime
 from typing import Any
+from time_utils import utcnow
 
 from fastapi import HTTPException
 
@@ -160,7 +161,7 @@ async def analyze_wallet(address: str, chain: str, db=None) -> dict[str, Any]:
             "category": "Frozen",
             "reason": "Address is on Tether USDT on-chain blacklist (isBlackListed)",
             "confidence": "high",
-            "listed_at": datetime.utcnow().isoformat(),
+            "listed_at": utcnow().isoformat(),
         }
 
     # Enrich with GoPlus flags (non-sanctions)

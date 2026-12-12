@@ -6,7 +6,8 @@ Rechecks are free (product retention), not billed per check.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
+from time_utils import utcnow
 import logging
 
 import httpx
@@ -59,7 +60,7 @@ async def recheck_monitor(db, monitor: AddressMonitor) -> dict:
 
     monitor.last_score = score
     monitor.last_level = level
-    monitor.last_checked_at = datetime.utcnow()
+    monitor.last_checked_at = utcnow()
     db.add(monitor)
     db.commit()
 
@@ -98,7 +99,7 @@ async def run_monitor_pass(limit: int = 50) -> dict:
     """Recheck monitors that are due (never checked or older than interval)."""
     db = SessionLocal()
     try:
-        cutoff = datetime.utcnow() - timedelta(seconds=settings.MONITOR_RECHECK_INTERVAL_SECONDS)
+        cutoff = utcnow() - timedelta(seconds=settings.MONITOR_RECHECK_INTERVAL_SECONDS)
         due = (
             db.query(AddressMonitor)
             .filter(AddressMonitor.active == True)

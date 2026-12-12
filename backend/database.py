@@ -1,6 +1,6 @@
 import os
-from datetime import datetime
 from pathlib import Path
+from time_utils import utcnow
 
 # Load .env before engine creation
 _env = Path(__file__).resolve().parent / ".env"
@@ -45,7 +45,7 @@ class User(Base):
     check_credits = Column(Integer, default=0)  # prepaid package checks
     is_admin = Column(Boolean, default=False)
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     referral_code = Column(String, unique=True, index=True, nullable=True)
     referrer_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     subscription_expires_at = Column(DateTime, nullable=True)
@@ -73,7 +73,7 @@ class Payment(Base):
     sender_address = Column(String, nullable=True)
     screening_status = Column(String, nullable=True)  # pass | review | reject | pending
     screening_detail = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     user = relationship("User", back_populates="payments")
     deposit_address = relationship("DepositAddress", back_populates="payments")
@@ -96,8 +96,8 @@ class DepositAddress(Base):
     last_sweep_at = Column(DateTime, nullable=True)
     quarantine_reason = Column(Text, nullable=True)
     quarantined_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     payments = relationship("Payment", back_populates="deposit_address")
     sweep_logs = relationship("DepositSweepLog", back_populates="deposit_address")
@@ -115,7 +115,7 @@ class DepositSweepLog(Base):
     screening_result = Column(String)  # pass | quarantine
     action = Column(String)  # sweep_ready | quarantined | no_balance | manual_sweep
     detail = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     deposit_address = relationship("DepositAddress", back_populates="sweep_logs")
 
@@ -136,7 +136,7 @@ class CheckHistory(Base):
     share_expires_at = Column(DateTime, nullable=True)
     report_id = Column(String, unique=True, index=True, nullable=True)
     sha256_hash = Column(String, index=True, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     user = relationship("User", back_populates="checks")
 
@@ -151,7 +151,7 @@ class SanctionedAddress(Base):
     entity_name = Column(String, nullable=True)
     source_url = Column(String, nullable=True)
     listed_at = Column(DateTime, nullable=True)
-    updated_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=utcnow)
 
 
 class RiskLabel(Base):
@@ -166,7 +166,7 @@ class RiskLabel(Base):
     label = Column(String, nullable=True)
     confidence = Column(String, default="medium")  # high/medium/low
     source_url = Column(String, nullable=True)
-    updated_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=utcnow)
 
 
 class ListSnapshot(Base):
@@ -177,7 +177,7 @@ class ListSnapshot(Base):
     source = Column(String, index=True)
     version = Column(String)
     record_count = Column(Integer, default=0)
-    synced_at = Column(DateTime, default=datetime.utcnow)
+    synced_at = Column(DateTime, default=utcnow)
     notes = Column(Text, nullable=True)
 
 
@@ -191,7 +191,7 @@ class Dispute(Base):
     chain = Column(String)
     message = Column(Text)
     status = Column(String, default="open")  # open, reviewing, resolved
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
 
 class AddressMonitor(Base):
@@ -207,7 +207,7 @@ class AddressMonitor(Base):
     last_checked_at = Column(DateTime, nullable=True)
     notify_telegram = Column(Boolean, default=True)
     active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     user = relationship("User", back_populates="monitors")
 
@@ -222,9 +222,9 @@ class ApiKey(Base):
     plan = Column(String, default="api_starter")
     quota_monthly = Column(Integer, default=500)
     used_this_month = Column(Integer, default=0)
-    quota_period_start = Column(DateTime, default=datetime.utcnow)
+    quota_period_start = Column(DateTime, default=utcnow)
     active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     user = relationship("User", back_populates="api_keys")
 

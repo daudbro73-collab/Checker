@@ -7,7 +7,7 @@ Worker marks clean addresses as sweep_ready and logs audit trail.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from time_utils import utcnow
 
 from sqlalchemy.orm import Session
 
@@ -24,7 +24,7 @@ async def screen_deposit_address(db: Session, deposit: DepositAddress) -> Deposi
     """Screen one deposit wallet: all inbound senders + balance snapshot."""
     balance = await ChainService.get_usdt_balance(deposit.chain, deposit.address)
     deposit.balance_usdt = round(balance, 4)
-    deposit.last_screened_at = datetime.utcnow()
+    deposit.last_screened_at = utcnow()
 
     inbound = await ChainService.get_usdt_inbound_transfers(deposit.chain, deposit.address, limit=30)
     senders = []
@@ -74,7 +74,7 @@ async def screen_deposit_address(db: Session, deposit: DepositAddress) -> Deposi
     else:
         action = "sweep_ready"
         detail = f"Clean. Ready to sweep {balance} USDT → {treasury} (manual or external signer)"
-        deposit.last_sweep_at = datetime.utcnow()
+        deposit.last_sweep_at = utcnow()
 
     log = DepositSweepLog(
         deposit_address_id=deposit.id,

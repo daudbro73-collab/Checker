@@ -6,7 +6,7 @@ Risk scoring v2:
 - source severity matrix
 """
 import time
-from datetime import datetime
+from time_utils import utcnow
 
 
 DUST_USD = 10.0
@@ -21,7 +21,7 @@ def calculate_risk_score(sanctions_data, chain_data, address: str = ""):
         "method": "exposure_v2",
         "dust_filtered": 0,
         "exposure_pct_in_90d": 0.0,
-        "computed_at": datetime.utcnow().isoformat(),
+        "computed_at": utcnow().isoformat(),
     }
 
     def add_factor(level, desc, details, implication, signal_type="behavioral", confidence="low", source=None, source_date=None):

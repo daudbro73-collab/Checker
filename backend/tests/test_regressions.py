@@ -9,7 +9,6 @@ import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,6 +16,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from rate_limit import resolve_client_ip  # noqa: E402
+from time_utils import utcnow
 
 
 # ── 1. Client IP resolution (free-check / rate-limit spoofing) ──────────────
@@ -195,8 +195,8 @@ def test_api_quota_rollover():
         key_prefix="aml_x",
         quota_monthly=500,
         used_this_month=500,
-        created_at=datetime.utcnow() - timedelta(days=31),
-        quota_period_start=datetime.utcnow() - timedelta(days=31),
+        created_at=utcnow() - timedelta(days=31),
+        quota_period_start=utcnow() - timedelta(days=31),
     )
     assert _roll_over_quota_period(rec) is True
     assert rec.used_this_month == 0
@@ -212,8 +212,8 @@ def test_api_quota_not_reset_within_period():
         key_prefix="aml_y",
         quota_monthly=10,
         used_this_month=3,
-        created_at=datetime.utcnow() - timedelta(days=2),
-        quota_period_start=datetime.utcnow() - timedelta(days=2),
+        created_at=utcnow() - timedelta(days=2),
+        quota_period_start=utcnow() - timedelta(days=2),
     )
     assert _roll_over_quota_period(rec) is False
     assert rec.used_this_month == 3
@@ -365,3 +365,38 @@ def test_admin_endpoints_require_admin():
 
     resp_anon = client.get("/admin/payments/pending")
     assert resp_anon.status_code == 401
+
+
+def test_utcnow_is_naive_utc():
+    """DB columns are naive-UTC; the helper must stay comparable with them."""
+    from datetime import datetime, timezone
+
+    from time_utils import utcnow
+
+    now = utcnow()
+    assert now.tzinfo is None, "utcnow() must be naive so it compares with DB values"
+    drift = abs((datetime.now(timezone.utc).replace(tzinfo=None) - now).total_seconds())
+    assert drift < 5
+
+
+def test_iso_utc_carries_explicit_offset():
+    """API output must be unambiguous: a bare 'T12:00:00' is read as local time."""
+    from datetime import datetime
+
+    from time_utils import iso_utc
+
+    assert iso_utc(None) is None
+    out = iso_utc(datetime(2026, 1, 1, 12, 0, 0))
+    assert out == "2026-01-01T12:00:00+00:00"
+    assert datetime.fromisoformat(out).utcoffset() is not None
+
+
+def test_to_naive_utc_normalises_aware_values():
+    from datetime import datetime, timedelta, timezone
+
+    from time_utils import to_naive_utc
+
+    aware = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone(timedelta(hours=2)))
+    assert to_naive_utc(aware) == datetime(2026, 1, 1, 10, 0, 0)
+    naive = datetime(2026, 1, 1, 12, 0, 0)
+    assert to_naive_utc(naive) is naive

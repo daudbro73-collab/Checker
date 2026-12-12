@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from database import SessionLocal, User, ApiKey
 from services.auth import SECRET_KEY, ALGORITHM
 import hashlib
+from time_utils import utcnow
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token", auto_error=False)
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
@@ -73,12 +74,10 @@ def _roll_over_quota_period(record: ApiKey) -> bool:
     Without this the counter only ever grows and a key is permanently dead
     after `quota_monthly` calls. Returns True when the record was modified.
     """
-    from datetime import datetime
-
-    start = record.quota_period_start or record.created_at or datetime.utcnow()
-    if datetime.utcnow() - start >= timedelta(days=30):
+    start = record.quota_period_start or record.created_at or utcnow()
+    if utcnow() - start >= timedelta(days=30):
         record.used_this_month = 0
-        record.quota_period_start = datetime.utcnow()
+        record.quota_period_start = utcnow()
         return True
     return False
 

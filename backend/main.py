@@ -2,8 +2,9 @@ import json
 import os
 import secrets
 import tempfile
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Optional
+from time_utils import iso_utc, utcnow
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -136,7 +137,7 @@ def health():
 
             latest = db.query(ListSnapshot).order_by(ListSnapshot.synced_at.desc()).first()
             if latest and latest.synced_at:
-                age_h = (datetime.utcnow() - latest.synced_at).total_seconds() / 3600
+                age_h = (utcnow() - latest.synced_at).total_seconds() / 3600
                 status["checks"]["lists_age_hours"] = round(age_h, 1)
                 status["checks"]["lists_stale"] = age_h > 48
                 if age_h > 168:
@@ -190,7 +191,7 @@ def _save_check(db: Session, user_id, result: dict, is_free: bool = False) -> Ch
 
     Retries once on an (astronomically unlikely) nonce collision.
     """
-    created_now = datetime.utcnow()
+    created_now = utcnow()
     last_err = None
     for _attempt in range(2):
         share_token = secrets.token_urlsafe(16)
@@ -407,7 +408,7 @@ async def shared_report(token: str, request: Request, format: str = "html", db: 
     row = db.query(CheckHistory).filter(CheckHistory.share_token == token).first()
     if not row:
         raise HTTPException(status_code=404, detail="Share link not found")
-    if row.share_expires_at and row.share_expires_at < datetime.utcnow():
+    if row.share_expires_at and row.share_expires_at < utcnow():
         raise HTTPException(status_code=410, detail="Share link expired")
 
     payload = json.loads(row.payload_json) if row.payload_json else {
@@ -422,7 +423,7 @@ async def shared_report(token: str, request: Request, format: str = "html", db: 
         "request": request,
         "data": payload,
         "token": token,
-        "expires_at": row.share_expires_at.isoformat() if row.share_expires_at else None,
+        "expires_at": iso_utc(row.share_expires_at),
         "check_id": row.id,
     })
 
@@ -433,7 +434,7 @@ def data_status(db: Session = Depends(get_db)):
     seen = {}
     for r in rows:
         if r.source not in seen:
-            age_h = (datetime.utcnow() - r.synced_at).total_seconds() / 3600 if r.synced_at else None
+            age_h = (utcnow() - r.synced_at).total_seconds() / 3600 if r.synced_at else None
             seen[r.source] = {
                 "version": r.version,
                 "synced_at": r.synced_at.isoformat() if r.synced_at else None,
@@ -460,7 +461,7 @@ async def verify_report_page(report_id: str, request: Request, db: Session = Dep
             "query": clean_id,
         }, status_code=404)
 
-    is_expired = bool(row.share_expires_at and row.share_expires_at < datetime.utcnow())
+    is_expired = bool(row.share_expires_at and row.share_expires_at < utcnow())
 
     cex_profile = "Свободный ввод (Tier-1)"
     if row.risk_score >= 75:
@@ -505,7 +506,7 @@ async def verify_report_api(request: Request, query: str, db: Session = Depends(
             "query": clean_q,
         })
 
-    is_expired = bool(row.share_expires_at and row.share_expires_at < datetime.utcnow())
+    is_expired = bool(row.share_expires_at and row.share_expires_at < utcnow())
     return {
         "verified": True,
         "status": "EXPIRED" if is_expired else "VALID",
@@ -515,8 +516,8 @@ async def verify_report_api(request: Request, query: str, db: Session = Depends(
         "chain": row.chain,
         "risk_score": row.risk_score,
         "risk_level": row.risk_level,
-        "issued_at": row.created_at.isoformat() if row.created_at else None,
-        "expires_at": row.share_expires_at.isoformat() if row.share_expires_at else None,
+        "issued_at": iso_utc(row.created_at),
+        "expires_at": iso_utc(row.share_expires_at),
         "verification_url": f"{settings.VERIFY_BASE_URL}/{row.report_id}",
     }
 

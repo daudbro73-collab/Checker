@@ -1,8 +1,10 @@
 """Nightly/periodic sync for sanctions + public risk labels."""
 import asyncio
-import datetime
 import json
 import logging
+from datetime import timedelta
+
+from time_utils import utcnow
 from typing import Iterable
 
 import httpx
@@ -21,12 +23,12 @@ RANSOMWHERE_URL = "https://api.ransomwhe.re/export"
 
 
 def _upsert_snapshot(db: Session, source: str, count: int, notes: str = ""):
-    version = datetime.datetime.utcnow().strftime("%Y-%m-%d")
+    version = utcnow().strftime("%Y-%m-%d")
     db.add(ListSnapshot(
         source=source,
         version=version,
         record_count=count,
-        synced_at=datetime.datetime.utcnow(),
+        synced_at=utcnow(),
         notes=notes,
     ))
     db.commit()
@@ -55,8 +57,8 @@ async def sync_ofac(db: Session) -> int:
                             category="Sanctions",
                             entity_name="Specially Designated National (SDN)",
                             source_url=url,
-                            listed_at=datetime.datetime.utcnow(),
-                            updated_at=datetime.datetime.utcnow(),
+                            listed_at=utcnow(),
+                            updated_at=utcnow(),
                         ))
                         existing.add(normalized)
                         added += 1
@@ -218,7 +220,7 @@ def purge_old_free_checks(db: Session, hours: int = 24) -> int:
     GDPR-совместимое удаление бесплатных чеков старше N часов.
     Физически удаляет строки (не обфусцирует) — соответствует праву на забвение (Art. 17 GDPR).
     """
-    cutoff = datetime.datetime.utcnow() - datetime.timedelta(hours=hours)
+    cutoff = utcnow() - timedelta(hours=hours)
     rows = db.query(CheckHistory).filter(
         CheckHistory.is_free == True,
         CheckHistory.created_at < cutoff,

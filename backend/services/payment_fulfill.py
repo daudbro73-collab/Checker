@@ -8,19 +8,20 @@ from database import Payment, User
 from services.billing import apply_package
 from services.deposit_pool import find_deposit_by_address, is_active_pool_address, quarantine_address
 from services.deposit_screening import REJECT, REVIEW, screen_address, screening_to_json
+from time_utils import utcnow
 
 settings = get_settings()
 
 
 def _within_referral_cap(db: Session, referrer: User, candidate: float) -> bool:
     """Rolling 7-day cap on total referral bonuses paid to one referrer."""
-    from datetime import datetime, timedelta
+    from datetime import timedelta
     from sqlalchemy import func
 
     cap = settings.REFERRAL_MAX_BONUS_TOTAL
     if cap <= 0:
         return False
-    since = datetime.utcnow() - timedelta(days=7)
+    since = utcnow() - timedelta(days=7)
     try:
         total = db.query(func.coalesce(func.sum(Payment.amount), 0.0)).filter(
             Payment.user_id == referrer.id,

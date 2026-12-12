@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from main import app
 from database import SessionLocal, CheckHistory, init_db
 from services.report_v2 import compute_report_metadata
+from time_utils import utcnow
 
 client = TestClient(app)
 
@@ -53,7 +54,7 @@ def test_compute_report_metadata_not_guessable():
 
 
 def test_verification_api_and_page():
-    now = datetime.utcnow()
+    now = utcnow()
     addr = "0x71C836e4b360D4e2b0F8B7e4f9b2d86F3E48fA51"
     report_id, sha256_hash, exp_date = compute_report_metadata("ETH", addr, 15, now)
 

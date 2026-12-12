@@ -7,8 +7,8 @@ import hmac
 import json
 import secrets
 import urllib.parse
-from datetime import datetime
 from typing import Optional
+from time_utils import utcnow
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, field_validator
@@ -131,7 +131,7 @@ def _validate_telegram_init_data(init_data: str) -> dict:
     # auth_date freshness (48h tolerance for device clock skew)
     try:
         auth_date = int(parsed.get("auth_date") or 0)
-        if auth_date and (datetime.utcnow().timestamp() - auth_date) > 172800:
+        if auth_date and (utcnow().timestamp() - auth_date) > 172800:
             raise HTTPException(status_code=403, detail="Telegram auth_date expired")
     except HTTPException:
         raise

@@ -1,6 +1,7 @@
 """Billing helpers: charge after success, packages, subscriptions, referral caps."""
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Optional
+from time_utils import utcnow
 
 from fastapi import HTTPException
 from sqlalchemy import func
@@ -15,7 +16,7 @@ settings = get_settings()
 def _subscription_active(user: User) -> bool:
     if not user.subscription_expires_at:
         return False
-    return user.subscription_expires_at > datetime.utcnow() and (user.subscription_checks_left or 0) > 0
+    return user.subscription_expires_at > utcnow() and (user.subscription_checks_left or 0) > 0
 
 
 def can_afford_check(user: User) -> bool:
@@ -88,7 +89,7 @@ def refund_check(db: Session, user: User, method: str) -> None:
 
 
 def _referral_bonus_total(db: Session, referrer: User, days: int = 7) -> float:
-    since = datetime.utcnow() - timedelta(days=days)
+    since = utcnow() - timedelta(days=days)
     try:
         total = db.query(func.coalesce(func.sum(Payment.amount), 0.0)).filter(
             Payment.user_id == referrer.id,
@@ -113,7 +114,7 @@ def apply_package(db: Session, user: User, package_id: str):
 
 def apply_otc_subscription(db: Session, user: User):
     sub = settings.OTC_SUBSCRIPTION
-    user.subscription_expires_at = datetime.utcnow() + timedelta(days=sub["days"])
+    user.subscription_expires_at = utcnow() + timedelta(days=sub["days"])
     user.subscription_checks_left = sub["checks_per_month"]
     db.add(user)
     db.commit()

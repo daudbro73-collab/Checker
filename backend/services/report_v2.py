@@ -3,6 +3,7 @@ import os
 import hashlib
 from datetime import datetime, timedelta
 from typing import Optional
+from time_utils import utcnow
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 from reportlab.lib import colors
@@ -554,7 +555,7 @@ def compute_report_metadata(
     import secrets
 
     if now_utc is None:
-        now_utc = datetime.utcnow()
+        now_utc = utcnow()
     if not nonce:
         nonce = secrets.token_hex(3).upper()
 
@@ -635,7 +636,7 @@ def create_premium_pdf(filename, data):
         risk_color = COLOR_SAFE
         risk_label = tr["risk_label_safe"]
 
-    now_utc = datetime.utcnow()
+    now_utc = utcnow()
     # Reuse the id/sha produced by the API (already saved to DB) so the printed
     # PDF matches the stored record. Only generate a new one when absent.
     provided_id = data.get("report_id")

@@ -10,6 +10,7 @@ All endpoints require an authenticated `is_admin` user.
 """
 from datetime import datetime
 from typing import Optional
+from time_utils import utcnow
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -86,7 +87,7 @@ def worker_health(
         return {"alive": False, "reason": "no heartbeat recorded"}
     try:
         last = datetime.fromisoformat(raw)
-        age = (datetime.utcnow() - last.replace(tzinfo=None)).total_seconds()
+        age = (utcnow() - last.replace(tzinfo=None)).total_seconds()
     except (TypeError, ValueError):
         return {"alive": False, "reason": f"unreadable heartbeat {raw!r}"}
     return {"alive": age <= 300, "last_heartbeat": raw, "age_seconds": int(age)}

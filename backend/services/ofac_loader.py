@@ -2,13 +2,13 @@ import httpx
 import asyncio
 import sys
 import os
+from time_utils import utcnow
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 try:
     from backend.database import SessionLocal, SanctionedAddress, init_db
 except ImportError:
     from database import SessionLocal, SanctionedAddress, init_db
-import datetime
 
 # Publicly maintained list of OFAC sanctioned addresses
 BASE_URL = "https://raw.githubusercontent.com/0xB10C/ofac-sanctioned-digital-currency-addresses/lists"
@@ -48,7 +48,7 @@ async def fetch_and_update_sanctions():
                                     source="OFAC",
                                     category="Sanctions",
                                     entity_name="Specially Designated National (SDN)",
-                                    updated_at=datetime.datetime.utcnow()
+                                    updated_at=utcnow()
                                 )
                                 db.add(new_entry)
                                 count += 1

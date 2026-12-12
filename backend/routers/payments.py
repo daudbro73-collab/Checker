@@ -1,4 +1,5 @@
 """Unified payments API — crypto via 10-address deposit pool."""
+from datetime import timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -13,6 +14,7 @@ from services.chain import ChainService
 from services.deposit_pool import assign_deposit_address, get_active_addresses, pool_status, sync_all_pools
 from services.payment_fulfill import PaymentRejected, verify_and_fulfill_crypto_payment
 from services.payments import get_provider, list_providers, product_catalog, product_price_usd
+from time_utils import utcnow
 
 router = APIRouter(prefix="/payments", tags=["payments"])
 settings = get_settings()
@@ -216,8 +218,7 @@ async def confirm_payment(
     if matched_dep and getattr(matched_dep, "reserved_by_user_id", None):
         res_user_id = matched_dep.reserved_by_user_id
         res_until = getattr(matched_dep, "reserved_until", None)
-        from datetime import datetime, timedelta
-        now = datetime.utcnow()
+        now = utcnow()
         if res_user_id != current_user.id and res_until and res_until > (now - timedelta(seconds=60)):
             raise HTTPException(
                 status_code=403,
