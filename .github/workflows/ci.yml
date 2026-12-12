@@ -36,11 +36,47 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
-      - name: Install dependencies
+      # Install from the lock, not from requirements.txt: the lock is what Docker
+      # and production deploys use. Using it here caught a real bug — bcrypt was
+      # reachable only through the passlib[bcrypt] extra and vanished from the
+      # pinned set, so auth failed with 'bcrypt: no backends available'.
+      - name: Install dependencies (from lock)
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements.lock
           pip install pyflakes
+
+      # Guard: requirements.txt and the lock must agree on every package the lock
+      # pins, so a dependency added to requirements.txt cannot be silently
+      # unpinned (or missing) in the deploy path.
+      - name: requirements.txt and lock are consistent
+        run: |
+          pip install -q -r requirements.txt
+          python - <<'PY'
+          import importlib.metadata as md, re, sys
+
+          def pinned(path):
+              out = {}
+              for line in open(path):
+                  line = line.strip()
+                  if not line or line.startswith("#") or "==" not in line:
+                      continue
+                  name, ver = line.split("==", 1)
+                  out[name.lower().replace("_", "-")] = ver.split(";")[0].strip()
+              return out
+
+          lock = pinned("requirements.lock")
+          installed = {
+              d.metadata["Name"].lower().replace("_", "-"): d.version
+              for d in md.distributions()
+          }
+          drift = {k: (v, installed.get(k)) for k, v in lock.items() if installed.get(k) != v}
+          if drift:
+              for name, (want, got) in sorted(drift.items()):
+                  print(f"::error title=lock drift::{name}: lock {want}, installed from requirements.txt {got}")
+              sys.exit(1)
+          print(f"lock matches requirements.txt resolution ({len(lock)} packages)")
+          PY
 
       - name: Static check (pyflakes must be clean)
         run: |
