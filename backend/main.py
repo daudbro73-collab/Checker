@@ -11,9 +11,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from config import get_settings
@@ -24,47 +24,17 @@ from routers import payments
 from routers import account
 from routers import monitors
 from services.analysis import analyze_wallet, serialize_payload
-from services.billing import can_afford_check, charge_for_check
+from services.billing import can_afford_check, charge_for_check, refund_check
 from services.address_validation import detect_input_kind
 from services.graph_expander import GraphExpanderService
 from services.redis_client import count_and_incr_daily, get_redis, peek_daily
 from services.report_v2 import create_premium_pdf, compute_report_metadata
 from services.translations import get_trans, SUPPORTED_LANGS
+from rate_limit import limiter, get_real_client_ip, resolve_client_ip
 
 settings = get_settings()
 ALLOWED_CHAINS = settings.ALLOWED_CHAINS
 
-def get_real_client_ip(request: Request) -> str:
-    """
-    Safely extract real client IP behind Nginx, Cloudflare, or Docker reverse proxies.
-    1. CF-Connecting-IP (Cloudflare)
-    2. X-Forwarded-For (leftmost client IP)
-    3. X-Real-IP
-    4. request.client.host fallback
-    """
-    if not request:
-        return "127.0.0.1"
-
-    cf_ip = request.headers.get("CF-Connecting-IP")
-    if cf_ip:
-        return cf_ip.strip()
-
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-
-    real_ip = request.headers.get("X-Real-IP")
-    if real_ip:
-        return real_ip.strip()
-
-    if request.client and request.client.host:
-        return request.client.host
-
-    return "127.0.0.1"
-
-
-# Rate limiter — ключ по реальному IP клиента
-limiter = Limiter(key_func=get_real_client_ip)
 
 # Optional Sentry
 if settings.SENTRY_DSN:
@@ -74,7 +44,13 @@ if settings.SENTRY_DSN:
     except Exception:
         pass
 
-app = FastAPI(title="AML Guard API", version="1.0.0")
+# OpenAPI/docs are disabled in production (no public schema/endpoint map).
+_docs_kwargs = (
+    {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    if settings.is_production
+    else {}
+)
+app = FastAPI(title="AML Guard API", version="1.0.0", **_docs_kwargs)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
@@ -87,12 +63,31 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "X-API-Key"],
     max_age=3600,
 )
+
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    """Baseline hardening headers for every response."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Permissions-Policy", "geolocation=(), microphone=(), camera=()"
+    )
+    if settings.is_production:
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+    return response
+
+
 init_db()
 
 
 @app.on_event("startup")
 def _bootstrap_deposit_pool():
-    """Sync 10 active deposit addresses from env on boot."""
+    """Sync active deposit addresses from env on boot."""
     try:
         from database import SessionLocal
         from services.deposit_pool import sync_all_pools
@@ -180,41 +175,64 @@ def terms_page(request: Request, lang: str = "en"):
 
 
 def _save_check(db: Session, user_id, result: dict, is_free: bool = False) -> CheckHistory:
-    share_token = secrets.token_urlsafe(16)
-    created_now = datetime.utcnow()
-    report_id, sha256_hash, exp_date = compute_report_metadata(
-        result.get("chain", "ETH"),
-        result.get("address", ""),
-        result.get("risk_score", 0),
-        created_now,
-    )
-    result["report_id"] = report_id
-    result["sha256"] = sha256_hash
-    result["exp_date"] = exp_date
+    """
+    Persist a check. report_id is unique per report (random nonce), so repeated
+    checks of the same wallet on the same day no longer collide.
 
-    row = CheckHistory(
-        user_id=user_id,
-        address=result["address"],
-        chain=result["chain"],
-        risk_score=result["risk_score"],
-        risk_level=result["risk_level"],
-        payload_json=serialize_payload(result),
-        list_versions_json=json.dumps(result.get("list_versions") or {}),
-        is_free=is_free,
-        share_token=share_token,
-        share_expires_at=created_now + timedelta(days=7),
-        report_id=report_id,
-        sha256_hash=sha256_hash,
-        created_at=created_now,
-    )
-    db.add(row)
-    db.commit()
-    db.refresh(row)
-    return row
+    Retries once on an (astronomically unlikely) nonce collision.
+    """
+    created_now = datetime.utcnow()
+    last_err = None
+    for _attempt in range(2):
+        share_token = secrets.token_urlsafe(16)
+        report_id, sha256_hash, exp_date = compute_report_metadata(
+            result.get("chain", "ETH"),
+            result.get("address", ""),
+            result.get("risk_score", 0),
+            created_now,
+        )
+        result["report_id"] = report_id
+        result["sha256"] = sha256_hash
+        result["exp_date"] = exp_date
+
+        row = CheckHistory(
+            user_id=user_id,
+            address=result["address"],
+            chain=result["chain"],
+            risk_score=result["risk_score"],
+            risk_level=result["risk_level"],
+            payload_json=serialize_payload(result),
+            list_versions_json=json.dumps(result.get("list_versions") or {}),
+            is_free=is_free,
+            share_token=share_token,
+            share_expires_at=created_now + timedelta(days=7),
+            report_id=report_id,
+            sha256_hash=sha256_hash,
+            created_at=created_now,
+        )
+        db.add(row)
+        try:
+            db.commit()
+            db.refresh(row)
+            return row
+        except IntegrityError as exc:
+            db.rollback()
+            last_err = exc
+            continue
+    raise last_err
+
+
+def _delete_check(db: Session, row: CheckHistory) -> None:
+    """Best-effort cleanup of a saved check that could not be billed."""
+    try:
+        db.delete(row)
+        db.commit()
+    except Exception:
+        db.rollback()
 
 
 @app.get("/check-free")
-@limiter.limit("10/minute")
+@limiter.limit(settings.RATE_LIMIT_CHECK_FREE)
 async def check_wallet_free(
     request: Request,
     address: str = Query(..., max_length=200, description="Wallet address to check"),
@@ -242,13 +260,14 @@ async def check_wallet_free(
 
 
 @app.get("/detect")
-def detect_address(q: str):
+@limiter.limit("120/minute")
+async def detect_address(request: Request, q: str = Query(..., max_length=200)):
     """Auto-detect chain / input kind from pasted text."""
     return detect_input_kind(q)
 
 
 @app.get("/check")
-@limiter.limit("30/minute")
+@limiter.limit(settings.RATE_LIMIT_CHECK)
 async def check_wallet(
     request: Request,
     address: str = Query(..., max_length=200, description="Wallet address to check"),
@@ -259,12 +278,22 @@ async def check_wallet(
     if not can_afford_check(current_user):
         raise HTTPException(status_code=402, detail="Insufficient balance. Please top up.")
 
-    # Analyze first — charge only on success
+    # 1) Analyze (no charge if it fails)
     result = await analyze_wallet(address, chain, db=db)
-    method = charge_for_check(db, current_user)
-    # Refresh: charge_for_check работает с locked_user — синхронизируем current_user
-    db.refresh(current_user)
+
+    # 2) Persist result first, so a storage failure never costs the user money
     row = _save_check(db, current_user.id, result, is_free=False)
+
+    # 3) Charge only after the result is safely stored; refund on failure
+    method = "unknown"
+    try:
+        method = charge_for_check(db, current_user)
+    except Exception:
+        _delete_check(db, row)
+        raise
+
+    # Refresh: charge_for_check works on a locked row — resync current_user
+    db.refresh(current_user)
     result["billing_method"] = method
     result["check_id"] = row.id
     result["share_token"] = row.share_token
@@ -274,7 +303,7 @@ async def check_wallet(
 
 
 @app.get("/v1/check")
-@limiter.limit("60/minute")
+@limiter.limit(settings.RATE_LIMIT_API_CHECK)
 async def api_check(
     request: Request,
     address: str = Query(..., max_length=200, description="Wallet address to check"),
@@ -295,7 +324,9 @@ async def api_check(
 
 
 @app.get("/graph/expand")
+@limiter.limit(settings.RATE_LIMIT_CHECK)
 async def expand_graph(
+    request: Request,
     address: str,
     chain: str = "ETH",
     current_user: User = Depends(get_current_user),
@@ -309,46 +340,61 @@ async def expand_graph(
 
 
 @app.get("/report")
+@limiter.limit(settings.RATE_LIMIT_REPORT)
 async def get_report(
+    request: Request,
+    background_tasks: BackgroundTasks,
     address: str,
     chain: str = "ETH",
     lang: str = "en",
-    background_tasks: BackgroundTasks = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """PDF report — requires auth. Charges one check (or uses credit)."""
+    """PDF report — requires auth. Persist + charge only if PDF was generated."""
     if not can_afford_check(current_user):
         raise HTTPException(status_code=402, detail="Insufficient balance for report")
 
     if lang not in SUPPORTED_LANGS:
         lang = "en"
 
-    result = await analyze_wallet(address, chain)
-    charge_for_check(db, current_user)
-    _save_check(db, current_user.id, result, is_free=False)
+    result = await analyze_wallet(address, chain, db=db)
+    row = _save_check(db, current_user.id, result, is_free=False)
 
-    # Уникальный временный файл — исключает race condition при параллельных запросах
-    import tempfile
+    # Unique temp file — avoids races between concurrent requests
     tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
     tmp.close()
     file_path = tmp.name
 
+    method = "unknown"
     try:
         result["lang"] = lang
+        method = charge_for_check(db, current_user)
         create_premium_pdf(file_path, result)
     except Exception as exc:
-        os.unlink(file_path)
-        raise HTTPException(status_code=500, detail=f"PDF generation failed: {exc}")
+        # Never leave the user charged for a report they did not receive
+        if method != "unknown":
+            refund_check(db, current_user, method)
+        _delete_check(db, row)
+        try:
+            os.unlink(file_path)
+        except OSError:
+            pass
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(status_code=500, detail="PDF generation failed. Funds were not charged.")
 
     safe_address = address.replace("/", "_")[:64]
-    if background_tasks is not None:
-        background_tasks.add_task(os.unlink, file_path)
-    return FileResponse(file_path, media_type="application/pdf", filename=f"AML_Report_{safe_address}.pdf")
+    background_tasks.add_task(os.unlink, file_path)
+    return FileResponse(
+        file_path,
+        media_type="application/pdf",
+        filename=f"AML_Report_{safe_address}.pdf",
+    )
 
 
 @app.get("/share/{token}")
-def shared_report(token: str, request: Request, format: str = "html", db: Session = Depends(get_db)):
+@limiter.limit(settings.RATE_LIMIT_VERIFY)
+async def shared_report(token: str, request: Request, format: str = "html", db: Session = Depends(get_db)):
     row = db.query(CheckHistory).filter(CheckHistory.share_token == token).first()
     if not row:
         raise HTTPException(status_code=404, detail="Share link not found")
@@ -390,7 +436,8 @@ def data_status(db: Session = Depends(get_db)):
 
 
 @app.get("/p/{report_id}")
-def verify_report_page(report_id: str, request: Request, db: Session = Depends(get_db)):
+@limiter.limit(settings.RATE_LIMIT_VERIFY)
+async def verify_report_page(report_id: str, request: Request, db: Session = Depends(get_db)):
     """Public web verification page for AML Guard reports (/p/AG-...)."""
     clean_id = (report_id or "").strip()
     row = db.query(CheckHistory).filter(
@@ -439,7 +486,8 @@ def verify_report_page(report_id: str, request: Request, db: Session = Depends(g
 
 
 @app.get("/api/v1/verify/{query}")
-def verify_report_api(query: str, db: Session = Depends(get_db)):
+@limiter.limit(settings.RATE_LIMIT_VERIFY)
+async def verify_report_api(request: Request, query: str, db: Session = Depends(get_db)):
     """Public JSON API to verify reports by report_id or SHA-256 for exchanges and merchants."""
     clean_q = (query or "").strip()
     row = db.query(CheckHistory).filter(
@@ -471,7 +519,9 @@ def verify_report_api(query: str, db: Session = Depends(get_db)):
 
 
 @app.get("/graph/deep")
+@limiter.limit(settings.RATE_LIMIT_CHECK)
 async def get_deep_graph(
+    request: Request,
     address: str,
     chain: str = "ETH",
     depth: int = 2,

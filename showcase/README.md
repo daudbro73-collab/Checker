@@ -10,7 +10,7 @@
 [![Chains](https://img.shields.io/badge/Chains-ETH%20%7C%20TRON%20%7C%20BSC%20%7C%20SOL%20%7C%20TON-blue?style=for-the-badge)](https://github.com/daudbro73-collab/aml-guard)
 [![License](https://img.shields.io/badge/License-Commercial%20%28Proprietary%29-red?style=for-the-badge)](LICENSE)
 
-> ⚠️ **This is a showcase repository.** Source code is proprietary. This repo contains architecture documentation, API reference, and product demo materials.
+> ⚠️ **Note:** this folder is marketing/portfolio material describing the product. The actual application source code lives in `backend/` in this same repository. Claims here must stay in sync with implemented features — see the root `README.md` and `AUDIT_REPORT.md` for the verified current state.
 
 </div>
 

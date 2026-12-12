@@ -533,15 +533,38 @@ def draw_watermark(c, width, height, text):
     c.restoreState()
 
 
-def compute_report_metadata(chain: str, address: str, score: int, now_utc: Optional[datetime] = None) -> tuple[str, str, str]:
-    """Returns (report_id, sha_hash, exp_date_str) deterministically for verification."""
+def compute_report_metadata(
+    chain: str,
+    address: str,
+    score: int,
+    now_utc: Optional[datetime] = None,
+    nonce: Optional[str] = None,
+) -> tuple[str, str, str]:
+    """
+    Returns (report_id, sha_hash, exp_date_str).
+
+    report_id embeds a random nonce (6 hex) so that:
+      - two checks of the same wallet on the same day never collide on the
+        unique check_history.report_id column;
+      - the id cannot be guessed from address + date (public /api/v1/verify).
+
+    If `nonce` is not supplied a fresh random one is generated. Deterministic
+    when both now_utc and nonce are supplied (used by tests / PDF re-render).
+    """
+    import secrets
+
     if now_utc is None:
         now_utc = datetime.utcnow()
+    if not nonce:
+        nonce = secrets.token_hex(3).upper()
+
     chain_tag = (chain or "ETH")[:3].upper()
     addr_hash = hashlib.md5((address or "").encode()).hexdigest()[:6].upper()
-    report_id = f"AG-{now_utc.strftime('%Y%m%d')}-{chain_tag}-{addr_hash}"
+    report_id = f"AG-{now_utc.strftime('%Y%m%d')}-{chain_tag}-{addr_hash}-{nonce}"
     exp_date = (now_utc + timedelta(days=7)).strftime("%d.%m.%Y %H:%M")
-    sha_hash = hashlib.sha256(f"{report_id}:{address}:{score}:{now_utc.isoformat()}".encode()).hexdigest()
+    sha_hash = hashlib.sha256(
+        f"{report_id}:{address}:{score}:{now_utc.isoformat()}".encode()
+    ).hexdigest()
     return report_id, sha_hash, exp_date
 
 
@@ -621,8 +644,14 @@ def create_premium_pdf(filename, data):
         risk_label = tr["risk_label_safe"]
 
     now_utc = datetime.utcnow()
-    computed_id, computed_sha, computed_exp = compute_report_metadata(chain, address, score, now_utc)
-    report_id = data.get("report_id") or computed_id
+    # Reuse the id/sha produced by the API (already saved to DB) so the printed
+    # PDF matches the stored record. Only generate a new one when absent.
+    provided_id = data.get("report_id")
+    nonce = provided_id.rsplit("-", 1)[-1] if provided_id else None
+    computed_id, computed_sha, computed_exp = compute_report_metadata(
+        chain, address, score, now_utc, nonce=nonce
+    )
+    report_id = provided_id or computed_id
     exp_date = data.get("exp_date") or computed_exp
     sha_hash = data.get("sha256") or computed_sha
 

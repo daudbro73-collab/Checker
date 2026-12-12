@@ -66,3 +66,6 @@ htmlcov/
 
 # ── Misc ──────────────────────────────────────────────────────
 create_package.sh
+
+# Local dev secret generated automatically (never in production)
+.dev_secret_key

@@ -14,11 +14,14 @@ if os.path.exists(env_path):
             k, v = line.split("=", 1)
             os.environ.setdefault(k.strip(), v.strip())
 
+from config import get_settings
 from database import SessionLocal, User, init_db
 from services.auth import get_password_hash
 
+settings = get_settings()
 ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "admin@aml.local")
-ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "admin123")
+# In production this raises unless a strong ADMIN_PASSWORD is set (see config.py)
+ADMIN_PASSWORD = settings.get_admin_password()
 
 
 def main():
@@ -49,7 +52,7 @@ def main():
             action = "created"
         db.commit()
         db.refresh(user)
-        print(f"Admin {action}: id={user.id} email={ADMIN_EMAIL} password={ADMIN_PASSWORD}")
+        print(f"Admin {action}: id={user.id} email={ADMIN_EMAIL} (password from env, not printed)")
         print(f"Balance=${user.balance} credits={user.check_credits} is_admin={user.is_admin}")
     finally:
         db.close()

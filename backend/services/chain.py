@@ -1,3 +1,5 @@
+from typing import Optional
+
 import httpx
 from datetime import datetime, timezone
 from services.token_security import evaluate_token_balances
@@ -174,7 +176,7 @@ class ChainService:
         return data
 
     @staticmethod
-    async def _fetch_tron_balances(address: str) -> dict | None:
+    async def _fetch_tron_balances(address: str) -> Optional[dict]:
         usdt_contract = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
         try:
             async with httpx.AsyncClient() as client:
@@ -206,7 +208,7 @@ class ChainService:
             return None
 
     @staticmethod
-    async def _fetch_evm_balances(chain: str, address: str) -> dict | None:
+    async def _fetch_evm_balances(chain: str, address: str) -> Optional[dict]:
         base_url = ChainService.BLOCKSCOUT.get(chain)
         if not base_url:
             return None
@@ -237,11 +239,11 @@ class ChainService:
             return None
 
     @staticmethod
-    async def _fetch_eth_balances(address: str) -> dict | None:
+    async def _fetch_eth_balances(address: str) -> Optional[dict]:
         return await ChainService._fetch_evm_balances("ETH", address)
 
     @staticmethod
-    async def _fetch_btc_balance(address: str) -> float | None:
+    async def _fetch_btc_balance(address: str) -> Optional[float]:
         try:
             async with httpx.AsyncClient() as client:
                 resp = await client.get(f"https://blockstream.info/api/address/{address}", timeout=6.0)
@@ -255,7 +257,7 @@ class ChainService:
             return None
 
     @staticmethod
-    async def _fetch_bsc_balances(address: str) -> dict | None:
+    async def _fetch_bsc_balances(address: str) -> Optional[dict]:
         rpc_url = "https://bsc-dataseed1.defibit.io/"
         try:
             async with httpx.AsyncClient() as client:

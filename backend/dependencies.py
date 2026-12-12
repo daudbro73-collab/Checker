@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer, APIKeyHeader
 from jose import JWTError, jwt
@@ -64,6 +66,23 @@ async def get_optional_user(
         return None
 
 
+def _roll_over_quota_period(record: ApiKey) -> bool:
+    """
+    Reset used_this_month once the 30-day quota window has elapsed.
+
+    Without this the counter only ever grows and a key is permanently dead
+    after `quota_monthly` calls. Returns True when the record was modified.
+    """
+    from datetime import datetime
+
+    start = record.quota_period_start or record.created_at or datetime.utcnow()
+    if datetime.utcnow() - start >= timedelta(days=30):
+        record.used_this_month = 0
+        record.quota_period_start = datetime.utcnow()
+        return True
+    return False
+
+
 async def get_api_user(
     api_key: str = Depends(api_key_header),
     db: Session = Depends(get_db),
@@ -74,7 +93,12 @@ async def get_api_user(
     record = db.query(ApiKey).filter(ApiKey.key_hash == key_hash, ApiKey.active == True).first()
     if not record:
         raise HTTPException(status_code=401, detail="Invalid API key")
-    if record.used_this_month >= record.quota_monthly:
+
+    if _roll_over_quota_period(record):
+        db.add(record)
+        db.commit()
+
+    if (record.used_this_month or 0) >= record.quota_monthly:
         raise HTTPException(status_code=402, detail="API quota exceeded")
     user = db.query(User).filter(User.id == record.user_id).first()
     if not user:

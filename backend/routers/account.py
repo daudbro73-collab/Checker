@@ -7,13 +7,14 @@ import logging
 import secrets
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from config import get_settings
 from database import ApiKey, CheckHistory, Dispute, Payment, User
 from dependencies import get_current_user, get_db
+from rate_limit import limiter
 from services.billing import apply_package
 from services.chain import ChainService
 
@@ -52,7 +53,7 @@ def _issue_api_key(db: Session, user: User, plan: str) -> str:
         used_this_month=0,
         active=True,
     ))
-    db.commit()
+    db.flush()
     return raw
 
 
@@ -118,7 +119,9 @@ def payment_config(db: Session = Depends(get_db)):
 
 
 @router.post("/topup")
+@limiter.limit(settings.RATE_LIMIT_PAYMENT)
 async def topup(
+    request: Request,
     payment: PaymentCreate,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -212,12 +215,21 @@ async def topup(
 
 
 @router.post("/dispute")
-def create_dispute(
+@limiter.limit(settings.RATE_LIMIT_PAYMENT)
+async def create_dispute(
+    request: Request,
     body: DisputeCreate,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Создать оспаривание результата AML-проверки."""
+    if body.check_id is not None:
+        owned = db.query(CheckHistory.id).filter(
+            CheckHistory.id == body.check_id,
+            CheckHistory.user_id == current_user.id,
+        ).first()
+        if not owned:
+            raise HTTPException(status_code=404, detail="Check not found")
     d = Dispute(
         user_id=current_user.id,
         check_id=body.check_id,
@@ -232,7 +244,9 @@ def create_dispute(
 
 
 @router.post("/api-keys")
-def create_api_key(
+@limiter.limit(settings.RATE_LIMIT_PAYMENT)
+async def create_api_key(
+    request: Request,
     plan: str = "api_starter",
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -243,15 +257,32 @@ def create_api_key(
     price = settings.API_PLANS[plan]["price"]
     if (current_user.balance or 0) < price:
         raise HTTPException(status_code=402, detail="Insufficient balance for API plan")
+
+    # Charge + issue key atomically: roll back the debit if key creation fails.
+    original_balance = current_user.balance
     current_user.balance = round(current_user.balance - price, 4)
-    raw = _issue_api_key(db, current_user, plan)
-    db.add(Payment(
-        user_id=current_user.id,
-        amount=price,
-        currency="USD",
-        status="completed",
-        tx_hash=f"api_key_{secrets.token_hex(6)}",
-        product=plan,
-    ))
-    db.commit()
-    return {"api_key": raw, "plan": plan, "quota": settings.API_PLANS[plan]["quota"]}
+    db.add(current_user)
+    try:
+        raw = _issue_api_key(db, current_user, plan)
+        db.add(Payment(
+            user_id=current_user.id,
+            amount=price,
+            currency="USD",
+            status="completed",
+            tx_hash=f"api_key_{secrets.token_hex(6)}",
+            product=plan,
+        ))
+        db.commit()
+    except Exception:
+        db.rollback()
+        current_user.balance = original_balance
+        db.add(current_user)
+        db.commit()
+        raise HTTPException(status_code=500, detail="Could not issue API key. Funds were not charged.")
+
+    return {
+        "api_key": raw,
+        "plan": plan,
+        "quota": settings.API_PLANS[plan]["quota"],
+        "api_key_note": "Save this key now — it will not be shown again.",
+    }

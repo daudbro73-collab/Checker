@@ -2,6 +2,7 @@
 import os
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlparse
 
 
 def _load_dotenv():
@@ -44,7 +45,8 @@ class Settings:
 
     def _validate_secret_key(self):
         key = os.getenv("SECRET_KEY", "")
-        default_markers = ("CHANGE_ME", "change_me", "local_dev_secret", "REPLACE_WITH")
+        default_markers = ("CHANGE_ME", "change_me", "local_dev_secret", "REPLACE_WITH",
+                           "generate_a_long_random_string_here")
         is_weak = not key or any(m in key for m in default_markers) or len(key) < 32
         if is_weak:
             env = os.getenv("ENVIRONMENT", "development").lower()
@@ -54,10 +56,24 @@ class Settings:
                     "Сгенерируйте ключ: python3 -c \"import secrets; print(secrets.token_hex(32))\"\n"
                     "Установите в .env: SECRET_KEY=<сгенерированный_ключ>\n"
                 )
+            # Dev: use deterministic per-project dev key so multi-worker uvicorn
+            # and reloads keep sessions valid. Never used in production (guarded above).
+            dev_file = Path(__file__).resolve().parent / ".dev_secret_key"
+            try:
+                if dev_file.exists():
+                    os.environ["SECRET_KEY"] = dev_file.read_text().strip()
+                else:
+                    import secrets as _secrets
+                    generated = "dev_" + _secrets.token_hex(32)
+                    dev_file.write_text(generated)
+                    dev_file.chmod(0o600)
+                    os.environ["SECRET_KEY"] = generated
+            except Exception:
+                os.environ.setdefault("SECRET_KEY", "")
             import warnings
             warnings.warn(
-                "⚠️  SECRET_KEY не задан или слабый — используется временный ключ. "
-                "Все сессии сбросятся при перезапуске. Установите SECRET_KEY в .env.",
+                "⚠️  SECRET_KEY не задан — использую локальный dev-ключ из backend/.dev_secret_key. "
+                "Для production задайте SECRET_KEY в .env.",
                 stacklevel=3,
             )
 
@@ -68,14 +84,54 @@ class Settings:
             "https://web.telegram.org",
             "https://t.me",
         ]
+        # Allow configuring extra origins (e.g. marketing site) via env
+        extra = (os.getenv("CORS_EXTRA_ORIGINS") or "").strip()
+        if extra:
+            origins += [o.strip() for o in extra.split(",") if o.strip()]
         if not self.is_production:
             origins += [
                 "http://localhost:3000",
                 "http://127.0.0.1:3000",
                 "http://localhost:8080",
                 "http://127.0.0.1:8080",
+                "http://localhost:8000",
+                "http://127.0.0.1:8000",
             ]
-        return origins
+        # Deduplicate while preserving order, drop empty
+        seen = set()
+        out = []
+        for o in origins:
+            if o and o not in seen:
+                seen.add(o)
+                out.append(o)
+        return out
+
+    def get_webapp_origin(self) -> str:
+        """Origin of WEBAPP_URL — used both for CORS and to derive the bot URL."""
+        try:
+            parsed = urlparse(self.WEBAPP_URL)
+            if parsed.scheme and parsed.netloc:
+                return f"{parsed.scheme}://{parsed.netloc}"
+        except Exception:
+            pass
+        return ""
+
+    def get_trusted_proxies(self) -> list:
+        raw = os.getenv("TRUSTED_PROXIES", "127.0.0.1,::1")
+        return [p.strip() for p in raw.split(",") if p.strip()]
+
+    def get_admin_password(self) -> str:
+        """
+        Admin bootstrap password. In production a strong explicit value is mandatory —
+        otherwise seed_admin refuses to create a default-password admin.
+        """
+        pw = os.getenv("ADMIN_PASSWORD", "")
+        if self.is_production and (not pw or len(pw) < 12 or pw == "admin123"):
+            raise RuntimeError(
+                "\n\n❌ ADMIN_PASSWORD не задан или слабый (<12 символов)!\n"
+                "Установите ADMIN_PASSWORD в .env перед seed_admin в production.\n"
+            )
+        return pw or "admin123"
 
     SECRET_KEY: str = os.getenv("SECRET_KEY", "") or ("dev_" + __import__("secrets").token_hex(16))
     ALGORITHM: str = "HS256"
@@ -127,6 +183,25 @@ class Settings:
 
     SENTRY_DSN: str = os.getenv("SENTRY_DSN", "")
     ALLOW_DEV_TELEGRAM_AUTH: bool = os.getenv("ALLOW_DEV_TELEGRAM_AUTH", "false").lower() == "true"
+
+    # Comma-separated: Telegram IDs allowed to use ALLOW_DEV_TELEGRAM_AUTH bypass.
+    # Without this, the dev bypass would let anyone sign in as Telegram ID 0.
+    ALLOWED_DEV_TELEGRAM_IDS = frozenset({
+        t.strip() for t in (os.getenv("DEV_TELEGRAM_ID", "") or "").split(",") if t.strip()
+    })
+
+    # Rate limits (per client IP unless stated otherwise)
+    RATE_LIMIT_AUTH = os.getenv("RATE_LIMIT_AUTH", "10/minute")
+    RATE_LIMIT_REGISTER = os.getenv("RATE_LIMIT_REGISTER", "5/hour")
+    RATE_LIMIT_CHECK = os.getenv("RATE_LIMIT_CHECK", "30/minute")
+    RATE_LIMIT_CHECK_FREE = os.getenv("RATE_LIMIT_CHECK_FREE", "10/minute")
+    RATE_LIMIT_API_CHECK = os.getenv("RATE_LIMIT_API_CHECK", "60/minute")
+    RATE_LIMIT_PAYMENT = os.getenv("RATE_LIMIT_PAYMENT", "15/minute")
+    RATE_LIMIT_REPORT = os.getenv("RATE_LIMIT_REPORT", "10/minute")
+    RATE_LIMIT_VERIFY = os.getenv("RATE_LIMIT_VERIFY", "60/minute")
+
+    # Weekly referral ceiling (anti-farming). 0 = no new referral bonuses.
+    REFERRAL_MAX_BONUS_TOTAL: float = _float("REFERRAL_MAX_BONUS_TOTAL", 5.0)
 
     ALLOWED_CHAINS = frozenset({"ETH", "TRON", "BTC", "BSC", "TON", "SOL"})
 

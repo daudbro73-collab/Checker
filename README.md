@@ -3,7 +3,7 @@
   <p><strong>Production-ready Anti-Money Laundering API for crypto compliance</strong><br/>
   Analyzes wallets across 5 blockchains · Scores risk 0–100 · Generates PDF reports · Runs inside Telegram</p>
 
-  [![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)](https://python.org)
+  [![Python](https://img.shields.io/badge/Python-3.10%E2%80%933.12-3776AB?style=flat-square&logo=python&logoColor=white)](https://python.org)
   [![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
   [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-336791?style=flat-square&logo=postgresql&logoColor=white)](https://postgresql.org)
   [![Redis](https://img.shields.io/badge/Redis-7-DC382D?style=flat-square&logo=redis&logoColor=white)](https://redis.io)
@@ -84,9 +84,9 @@ The whole thing is exposed as a **REST API** and embedded as a **Telegram Mini A
 - **Telegram Stars payments** — one-click credit purchases inside Telegram with idempotency guarantees
 - **Background monitoring workers** — async Celery-style workers track flagged wallets continuously
 - **Alembic migrations** — full schema versioning, zero-downtime upgrades
-- **Rate limiting** — SlowAPI with Cloudflare real-IP awareness, per-user limits
-- **Signed PDF reports** — each report has a unique verification URL (`/api/v1/verify/{id}`)
-- **pytest test suite** — 12+ test modules covering payments, auth, graph, billing
+- **Rate limiting** — SlowAPI per real client IP (trusted-proxy aware: Cloudflare / Nginx via `TRUSTED_PROXIES`); auth, payments, checks and public verify endpoints are all limited
+- **Tamper-evident PDF reports** — every report embeds a unique, non-guessable `report_id` and a SHA-256 content hash, verifiable at `/api/v1/verify/{id}` (hash integrity, not a PKI signature)
+- **pytest test suite** — 13 modules / 88 tests covering payments, auth, graph, billing and regression guards for fixed production bugs
 
 ---
 
@@ -137,23 +137,29 @@ cd Checker
 
 # 2. Configure
 cp .env.example backend/.env
-# Edit: SECRET_KEY, BOT_TOKEN, OPENAI_API_KEY, blockchain API keys
+# Required: SECRET_KEY (32+ chars), BOT_TOKEN, WEBAPP_URL
+# Payments: PAYMENT_ADDRESS_*, TREASURY_ADDRESS_*, WEBHOOK_SECRET
+# Optional: TRONGRID_API_KEY, SOLANA_RPC_URL, SENTRY_DSN, TRUSTED_PROXIES
 
 # 3. Install
 cd backend && python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
 # 4. Init DB
-python -c "from database import init_db; init_db()"
-python scripts/seed_admin.py
+alembic upgrade head
+python scripts/seed_admin.py   # requires ADMIN_PASSWORD in production
+```
 
 
 ### Docker (Production)
 
 ```bash
-cp .env.example .env   # fill all secrets
-docker compose up -d   # starts api + postgres + redis + worker
+cp .env.example .env   # fill all secrets (WEBHOOK_SECRET is required in prod)
+docker compose up -d   # api + postgres + redis + worker + bot
 ```
+
+The image is built on **Python 3.12** and runs as a non-root user with a
+`/health` healthcheck. Migrations run automatically before the API starts.
 
 ---
 
@@ -177,7 +183,7 @@ Checker/
 │   │   ├── sanctions.py      # OFAC + custom blocklist
 │   │   ├── graph.py          # 1-hop transaction graph
 │   │   ├── deep_graph.py     # N-hop recursive expansion
-│   │   ├── report_v2.py      # PDF generator + signer
+│   │   ├── report_v2.py      # PDF generator + report id/hash
 │   │   ├── billing.py        # Credit deduction + refunds
 │   │   ├── deposit_pool.py   # Rotating address pool
 │   │   └── payments/         # Stars + provider adapters
@@ -200,6 +206,11 @@ Checker/
 - Bcrypt password hashing (passlib, rounds=12)
 - Rate limiting per real IP (SlowAPI + Cloudflare CF-Connecting-IP header)
 - CORS restricted to explicit origin list
+- Security headers on every response (nosniff, frame options, referrer policy, HSTS in production)
+- OpenAPI docs disabled in production
+- Rate limiting on all auth/payment/check/verify endpoints
+- `X-Forwarded-For` honoured only from `TRUSTED_PROXIES` (no IP spoofing of free checks)
+- Referral bonuses paid on first **paid** top-up only, with a rolling weekly cap
 - All secrets via environment variables — nothing hardcoded
 - OFAC screen runs **before** crediting any crypto deposit
 
@@ -210,6 +221,9 @@ Checker/
 ```bash
 cd backend && pytest tests/ -v --tb=short
 ```
+
+CI runs the same suite (plus `pyflakes` fatal-error gate and `alembic upgrade head`)
+on every push via `.github/workflows/ci.yml`.
 
 Covers: Stars fulfillment idempotency · Stars↔USD conversion · USDT payment sessions · JWT auth flow · HMAC Telegram validation · graph expansion depth · deposit pool rotation · billing deductions
 

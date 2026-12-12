@@ -1,0 +1,264 @@
+"""
+Regression tests for the production-readiness audit fixes.
+
+Every test here maps to a bug that was reproduced before the fix, so a future
+change that reintroduces it fails CI instead of production.
+"""
+import hashlib
+import json
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from rate_limit import resolve_client_ip  # noqa: E402
+
+
+# ── 1. Client IP resolution (free-check / rate-limit spoofing) ──────────────
+
+class _Req:
+    def __init__(self, peer, headers=None):
+        self.client = type("C", (), {"host": peer})()
+        self.headers = headers or {}
+
+
+def test_xff_ignored_from_untrusted_peer():
+    """A client with a random source IP cannot forge its IP via X-Forwarded-For."""
+    req = _Req("203.0.113.9", {"X-Forwarded-For": "10.0.0.1"})
+    assert resolve_client_ip(req) == "203.0.113.9"
+
+
+def test_xff_honoured_from_loopback_proxy():
+    """Behind a local reverse proxy the left-most XFF hop is the real client."""
+    req = _Req("127.0.0.1", {"X-Forwarded-For": "203.0.113.9, 10.0.0.1"})
+    assert resolve_client_ip(req) == "203.0.113.9"
+
+
+def test_cf_header_honoured_from_trusted_peer():
+    req = _Req("127.0.0.1", {"CF-Connecting-IP": "198.51.100.7"})
+    assert resolve_client_ip(req) == "198.51.100.7"
+
+
+def test_no_headers_returns_peer():
+    assert resolve_client_ip(_Req("198.51.100.5")) == "198.51.100.5"
+
+
+# ── 2. report_id uniqueness & unpredictability ──────────────────────────────
+
+def test_report_ids_unique_and_random():
+    from services.report_v2 import compute_report_metadata
+
+    now = datetime(2026, 1, 1, 12, 0, 0)
+    addr = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"
+    ids = {compute_report_metadata("ETH", addr, 5, now)[0] for _ in range(100)}
+    assert len(ids) == 100
+
+    guess = f"AG-20260101-ETH-{hashlib.md5(addr.encode()).hexdigest()[:6].upper()}"
+    assert guess not in ids
+
+
+# ── 3. Docker/интерпретатор: PEP 604 только с __future__ ───────────────────
+
+def test_no_pep604_annotations_without_future_import():
+    """Prevents reintroducing `dict | None` annotations on py<3.10 modules."""
+    import ast
+
+    root = Path(__file__).resolve().parents[1]
+    offenders = []
+    for path in root.rglob("*.py"):
+        if ".venv" in path.parts or "__pycache__" in path.parts:
+            continue
+        try:
+            tree = ast.parse(path.read_text(errors="ignore"))
+        except SyntaxError:
+            continue
+        future = any(
+            isinstance(n, ast.ImportFrom)
+            and n.module == "__future__"
+            and any(a.name == "annotations" for a in n.names)
+            for n in tree.body
+        )
+        if future:
+            continue
+        for node in ast.walk(tree):
+            anns = []
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for a in list(node.args.args) + list(node.args.kwonlyargs) + list(node.args.posonlyargs):
+                    if a.annotation:
+                        anns.append(a.annotation)
+                for maybe in (node.args.vararg, node.args.kwarg):
+                    if maybe and maybe.annotation:
+                        anns.append(maybe.annotation)
+                if node.returns:
+                    anns.append(node.returns)
+            elif isinstance(node, ast.AnnAssign) and node.annotation:
+                anns.append(node.annotation)
+            for a in anns:
+                if any(isinstance(x, ast.BinOp) and isinstance(x.op, ast.BitOr) for x in ast.walk(a)):
+                    offenders.append(f"{path.relative_to(root)}:{node.lineno}")
+    assert not offenders, f"PEP 604 annotations without __future__: {offenders}"
+
+
+# ── 4. Solana: datetime/tz imports present (was NameError on verify_tx) ────
+
+def test_solana_service_has_datetime_imports():
+    import services.solana_service as mod
+
+    assert hasattr(mod, "datetime")
+    assert hasattr(mod, "timezone")
+
+
+# ── 5. Billing: refund restores the charged resource ────────────────────────
+
+@pytest.mark.parametrize(
+    "method,attr,delta",
+    [("credit", "check_credits", 1), ("subscription", "subscription_checks_left", 1)],
+)
+def test_refund_check_restores_credits(method, attr, delta):
+    from services.billing import refund_check
+
+    class U:
+        id = 1
+        balance = 0.0
+        check_credits = 10
+        subscription_checks_left = 10
+        free_check_used = True
+
+    class DB:
+        def add(self, _):
+            pass
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+    u = U()
+    before = getattr(u, attr)
+    refund_check(DB(), u, method)
+    assert getattr(u, attr) == before + delta
+
+
+def test_refund_balance_and_free_trial():
+    from services.billing import refund_check
+
+    class U:
+        id = 1
+        balance = 2.0
+        check_credits = 0
+        subscription_checks_left = 0
+        free_check_used = True
+
+    class DB:
+        def add(self, _):
+            pass
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+    u = U()
+    refund_check(DB(), u, "balance")
+    assert u.balance > 2.0
+    u2 = U()
+    u2.free_check_used = True
+    refund_check(DB(), u2, "free_trial")
+    assert u2.free_check_used is False
+
+
+# ── 6. Рефералы: бонус не начисляется при регистрации ───────────────────────
+
+def test_referral_bonus_not_granted_on_register_source():
+    """Register must not call the referral bonus helper (credit farming fix)."""
+    src = (Path(__file__).resolve().parents[1] / "routers" / "auth.py").read_text()
+    body = src.split("def register", 1)[1].split("@router", 1)[0]
+    assert "grant_referral_check_bonus" not in body
+
+
+# ── 7. API-ключи: квота сбрасывается по истечении периода ──────────────────
+
+def test_api_quota_rollover():
+    from dependencies import _roll_over_quota_period
+    from database import ApiKey
+
+    rec = ApiKey(
+        user_id=1,
+        key_hash="x",
+        key_prefix="aml_x",
+        quota_monthly=500,
+        used_this_month=500,
+        created_at=datetime.utcnow() - timedelta(days=31),
+        quota_period_start=datetime.utcnow() - timedelta(days=31),
+    )
+    assert _roll_over_quota_period(rec) is True
+    assert rec.used_this_month == 0
+
+
+def test_api_quota_not_reset_within_period():
+    from dependencies import _roll_over_quota_period
+    from database import ApiKey
+
+    rec = ApiKey(
+        user_id=1,
+        key_hash="y",
+        key_prefix="aml_y",
+        quota_monthly=10,
+        used_this_month=3,
+        created_at=datetime.utcnow() - timedelta(days=2),
+        quota_period_start=datetime.utcnow() - timedelta(days=2),
+    )
+    assert _roll_over_quota_period(rec) is False
+    assert rec.used_this_month == 3
+
+
+# ── 8. Telegram dev-bypass закрыт, если ID не в allowlist ──────────────────
+
+def test_dev_telegram_bypass_requires_allowlisted_id(monkeypatch):
+    import routers.auth as auth_mod
+
+    monkeypatch.setattr(auth_mod.settings, "ALLOW_DEV_TELEGRAM_AUTH", True)
+    monkeypatch.setattr(auth_mod.settings, "ALLOWED_DEV_TELEGRAM_IDS", frozenset({"42"}))
+
+    from fastapi import HTTPException
+
+    # No hash, no allowlisted id → rejected even with the dev flag on
+    with pytest.raises(HTTPException) as exc:
+        auth_mod._validate_telegram_init_data("user=%7B%22id%22%3A777%7D")
+    assert exc.value.status_code == 403
+
+    # Allowlisted id → accepted
+    parsed = auth_mod._validate_telegram_init_data("user=%7B%22id%22%3A42%7D")
+    assert json.loads(parsed["user"])["id"] == 42
+
+
+# ── 9. /report: BackgroundTasks действительно инжектится ───────────────────
+
+def test_report_endpoint_declares_background_tasks():
+    """The old signature `BackgroundTasks = None` silently leaked temp PDFs."""
+    import inspect
+    import main
+
+    sig = inspect.signature(main.get_report)
+    param = sig.parameters.get("background_tasks")
+    assert param is not None
+    assert param.default is inspect.Parameter.empty, "BackgroundTasks must be injected"
+
+
+# ── 10. Security headers ────────────────────────────────────────────────────
+
+def test_security_headers_present():
+    import main
+
+    client = TestClient(main.app)
+    resp = client.get("/health")
+    assert resp.headers.get("X-Content-Type-Options") == "nosniff"
+    assert resp.headers.get("X-Frame-Options") == "SAMEORIGIN"
+    assert "Referrer-Policy" in resp.headers

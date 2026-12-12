@@ -222,6 +222,7 @@ class ApiKey(Base):
     plan = Column(String, default="api_starter")
     quota_monthly = Column(Integer, default=500)
     used_this_month = Column(Integer, default=0)
+    quota_period_start = Column(DateTime, default=datetime.utcnow)
     active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -253,6 +254,9 @@ def _migrate_sqlite_columns():
         "reserved_by_user_id": "INTEGER",
         "reserved_until": "DATETIME",
     }
+    new_api_key_cols = {
+        "quota_period_start": "DATETIME",
+    }
     with engine.connect() as conn:
         insp = inspect(engine)
         if "payments" in insp.get_table_names():
@@ -275,6 +279,11 @@ def _migrate_sqlite_columns():
             for col, typ in new_deposit_cols.items():
                 if col not in existing:
                     conn.execute(text(f"ALTER TABLE deposit_addresses ADD COLUMN {col} {typ}"))
+        if "api_keys" in insp.get_table_names():
+            existing = {c["name"] for c in insp.get_columns("api_keys")}
+            for col, typ in new_api_key_cols.items():
+                if col not in existing:
+                    conn.execute(text(f"ALTER TABLE api_keys ADD COLUMN {col} {typ}"))
         conn.commit()
 
 

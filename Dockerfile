@@ -1,28 +1,31 @@
+# ── Runtime image ────────────────────────────────────────────────────────────
+# Python 3.12 — the codebase uses PEP 604 unions (X | None) in annotations and
+# aiogram 3.x requires >=3.10, so 3.9 is NOT supported.
+FROM python:3.12-slim
 
-# Use an official Python runtime as a parent image
-FROM python:3.9-slim
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
 
-# Set the working directory in the container
 WORKDIR /app
 
-# Install system dependencies (needed for some python packages or tools)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    curl \
+# Only curl is needed for the container healthcheck — no compilers in runtime.
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy the requirements file into the container
 COPY backend/requirements.txt .
-
-# Install any needed packages specified in requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy the backend code into the container
 COPY backend/ .
 
-# Expose port 8000 (standard FastAPI port, can be mapped to any port via compose)
+# Run as an unprivileged user
+RUN adduser --disabled-password --gecos "" --uid 10001 appuser \
+    && chown -R appuser:appuser /app
+USER appuser
+
 EXPOSE 8000
 
-# Run the application
-# Using 0.0.0.0 to allow external access within the container network
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
+    CMD curl -fsS http://localhost:8000/health || exit 1
+
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*"]

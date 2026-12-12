@@ -45,6 +45,9 @@ services:
       - DATABASE_URL=postgresql://aml:${POSTGRES_PASSWORD}@postgres:5432/aml
       - REDIS_URL=redis://redis:6379/0
       - ENVIRONMENT=production
+      # Only these peers may set X-Forwarded-For. Set to your Nginx/Cloudflare
+      # ranges in production. Loopback is always trusted.
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-127.0.0.1}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:

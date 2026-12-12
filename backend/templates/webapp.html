@@ -717,6 +717,20 @@
         if(tg.setHeaderColor) tg.setHeaderColor('#030712');
         if(tg.setBackgroundColor) tg.setBackgroundColor('#030712');
 
+
+        // ── XSS-safe rendering helper ─────────────────────────────────────
+        function esc(v) {
+            if (v === null || v === undefined) return '';
+            return String(v)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+        // Safe JS-string argument for inline onclick handlers
+        function jsArg(v) { return esc(JSON.stringify(String(v == null ? '' : v))); }
+
         let currentChain = 'ETH';
         let authToken = localStorage.getItem('access_token');
         let userBalance = 0;
@@ -1460,9 +1474,9 @@
                         const date = p.created_at ? new Date(p.created_at).toLocaleDateString() : '—';
                         const statusClass = p.status === 'completed' ? 'text-green-400' : 'text-yellow-400';
                         payBody.innerHTML += `<tr>
-                            <td class="p-2 text-slate-400">${date}</td>
-                            <td class="p-2 font-mono text-white">$${Number(p.amount || 0).toFixed(2)}</td>
-                            <td class="p-2 ${statusClass} font-bold text-[10px] uppercase">${p.status || '—'}</td>
+                            <td class="p-2 text-slate-400">${esc(date)}</td>
+                            <td class="p-2 font-mono text-white">$${esc(Number(p.amount || 0).toFixed(2))}</td>
+                            <td class="p-2 ${statusClass} font-bold text-[10px] uppercase">${esc(p.status || '—')}</td>
                         </tr>`;
                     });
                 }
@@ -1480,10 +1494,10 @@
                         if (score > 75) riskColor = 'text-red-400';
                         else if (score > 40) riskColor = 'text-yellow-400';
                         const addr = (c.address || '').slice(0, 10) + '…';
-                        checkBody.innerHTML += `<tr class="cursor-pointer hover:bg-slate-800/40" onclick="rerunCheck('${(c.chain || 'ETH').replace(/'/g,'')}','${(c.address || '').replace(/'/g,'')}')">
-                            <td class="p-2 text-slate-400">${date}</td>
-                            <td class="p-2 font-mono text-cyan-400 text-[10px]"><span class="text-slate-500">[${c.chain || ''}]</span> ${addr}</td>
-                            <td class="p-2 ${riskColor} font-bold">${score}</td>
+                        checkBody.innerHTML += `<tr class="cursor-pointer hover:bg-slate-800/40" onclick='rerunCheck(${jsArg(c.chain || 'ETH')},${jsArg(c.address)})'>
+                            <td class="p-2 text-slate-400">${esc(date)}</td>
+                            <td class="p-2 font-mono text-cyan-400 text-[10px]"><span class="text-slate-500">[${esc(c.chain)}]</span> ${esc(addr)}</td>
+                            <td class="p-2 ${riskColor} font-bold">${esc(score)}</td>
                         </tr>`;
                     });
                 }
@@ -1503,12 +1517,12 @@
                 if (score > 75) color = '#ef4444';
                 else if (score > 40) color = '#f59e0b';
                 const short = (c.address || '').slice(0, 8) + '…';
-                return `<button type="button" onclick="rerunCheck('${(c.chain || 'ETH').replace(/'/g,'')}','${(c.address || '').replace(/'/g,'')}')" class="w-full glass-card rounded-xl p-3 flex items-center justify-between hover:bg-white/5 transition text-left">
+                return `<button type="button" onclick='rerunCheck(${jsArg(c.chain || 'ETH')},${jsArg(c.address)})' class="w-full glass-card rounded-xl p-3 flex items-center justify-between hover:bg-white/5 transition text-left">
                     <div class="min-w-0">
-                        <div class="text-xs font-mono text-slate-200 truncate">${short}</div>
-                        <div class="text-[10px] text-slate-500">${c.chain || ''} · ${c.created_at ? new Date(c.created_at).toLocaleDateString() : ''}</div>
+                        <div class="text-xs font-mono text-slate-200 truncate">${esc(short)}</div>
+                        <div class="text-[10px] text-slate-500">${esc(c.chain)} · ${esc(c.created_at ? new Date(c.created_at).toLocaleDateString() : '')}</div>
                     </div>
-                    <div class="w-9 h-9 rounded-full flex items-center justify-center text-[11px] font-bold" style="background:${color}22;color:${color}">${score}</div>
+                    <div class="w-9 h-9 rounded-full flex items-center justify-center text-[11px] font-bold" style="background:${color}22;color:${color}">${esc(score)}</div>
                 </button>`;
             }).join('');
         }
@@ -1543,15 +1557,15 @@
                     return;
                 }
                 el.innerHTML = list.map(m => {
-                    const name = m.label || ((m.address || '').slice(0, 8) + '…');
+                    const name = m.label ? esc(m.label) : esc((m.address || '').slice(0, 8) + '…');
                     return `<div class="flex items-center justify-between gap-2 py-2 border-b border-slate-800/50 last:border-0">
                         <div class="min-w-0">
-                            <div class="text-slate-200 font-medium truncate">${name} <span class="text-slate-500 text-[10px]">${m.chain || ''}</span></div>
-                            <div class="text-[10px] text-slate-500 font-mono truncate">${m.address || ''}</div>
+                            <div class="text-slate-200 font-medium truncate">${name} <span class="text-slate-500 text-[10px]">${esc(m.chain)}</span></div>
+                            <div class="text-[10px] text-slate-500 font-mono truncate">${esc(m.address)}</div>
                         </div>
                         <div class="flex items-center gap-2 shrink-0">
-                            <span class="text-[11px] font-bold text-cyan-300">${m.last_level || '—'} ${m.last_score != null ? m.last_score : ''}</span>
-                            <button type="button" onclick="removeMonitor(${m.id})" class="text-slate-500 hover:text-red-400 text-xs px-1" aria-label="Remove">✕</button>
+                            <span class="text-[11px] font-bold text-cyan-300">${esc(m.last_level || '—')} ${esc(m.last_score != null ? m.last_score : '')}</span>
+                            <button type="button" onclick="removeMonitor(${Number(m.id)})" class="text-slate-500 hover:text-red-400 text-xs px-1" aria-label="Remove">✕</button>
                         </div>
                     </div>`;
                 }).join('');
@@ -2086,13 +2100,15 @@
                         const from = ((tx.from || '') + '').slice(0, 8) + '…';
                         const to = ((tx.to || '') + '').slice(0, 8) + '…';
                         const date = tx.timestamp ? new Date(tx.timestamp * 1000).toLocaleDateString() : '—';
-                        const href = tx.explorer_url ? `href="${tx.explorer_url}" target="_blank" rel="noopener"` : '';
+                        const rawUrl = String(tx.explorer_url || '');
+                        const safeUrl = /^https?:\/\//i.test(rawUrl) ? esc(rawUrl) : '';
+                        const href = safeUrl ? `href="${safeUrl}" target="_blank" rel="noopener noreferrer"` : '';
                         tbody.innerHTML += `<tr class="border-b border-slate-800/40">
-                            <td class="p-2 font-mono text-cyan-400"><a ${href} class="hover:underline">${hash}</a></td>
-                            <td class="p-2 font-mono">${from}</td>
-                            <td class="p-2 font-mono">${to}</td>
-                            <td class="p-2 font-bold whitespace-nowrap">${tx.value || '—'}</td>
-                            <td class="p-2 text-slate-500 whitespace-nowrap">${date}</td>
+                            <td class="p-2 font-mono text-cyan-400"><a ${href} class="hover:underline">${esc(hash)}</a></td>
+                            <td class="p-2 font-mono">${esc(from)}</td>
+                            <td class="p-2 font-mono">${esc(to)}</td>
+                            <td class="p-2 font-bold whitespace-nowrap">${esc(tx.value || '—')}</td>
+                            <td class="p-2 text-slate-500 whitespace-nowrap">${esc(date)}</td>
                         </tr>`;
                     });
                 }
@@ -2110,21 +2126,21 @@
                 document.getElementById('risk-factors').classList.remove('hidden');
                 data.risk_factors.forEach(f => {
                     if (typeof f === 'string') {
-                        rList.innerHTML += `<div class="glass-card p-3 rounded-xl border border-red-500/20 bg-red-500/5"><p class="text-sm text-slate-200 font-medium">${f}</p></div>`;
+                        rList.innerHTML += `<div class="glass-card p-3 rounded-xl border border-red-500/20 bg-red-500/5"><p class="text-sm text-slate-200 font-medium">${esc(f)}</p></div>`;
                         return;
                     }
                     const level = (f.level || 'HIGH').toUpperCase();
                     let borderColor = 'border-red-500/20', bgColor = 'bg-red-500/5', textColor = 'text-red-400';
                     if (level === 'MEDIUM') { borderColor = 'border-orange-500/20'; bgColor = 'bg-orange-500/5'; textColor = 'text-orange-400'; }
                     else if (level === 'LOW' || level === 'INFO') { borderColor = 'border-blue-500/20'; bgColor = 'bg-blue-500/5'; textColor = 'text-blue-400'; }
-                    const srcLine = [f.source, f.source_date, f.confidence ? (f.confidence + ' confidence') : null, f.signal_type].filter(Boolean).join(' · ');
+                    const srcLine = [f.source, f.source_date, f.confidence ? (f.confidence + ' confidence') : null, f.signal_type].filter(Boolean).map(esc).join(' · ');
                     rList.innerHTML += `<div class="flex flex-col ${bgColor} p-3 rounded-xl border ${borderColor}">
                         <div class="flex items-center mb-1.5 flex-wrap gap-1.5">
-                            <span class="font-bold ${textColor} text-[10px] px-1.5 py-0.5 rounded bg-black/20 border border-white/5">[${level}]</span>
-                            <span class="text-slate-200 font-semibold text-sm">${f.desc || ''}</span>
+                            <span class="font-bold ${textColor} text-[10px] px-1.5 py-0.5 rounded bg-black/20 border border-white/5">[${esc(level)}]</span>
+                            <span class="text-slate-200 font-semibold text-sm">${esc(f.desc)}</span>
                         </div>
-                        ${f.details ? `<div class="text-xs text-slate-400 mb-0.5">${f.details}</div>` : ''}
-                        ${f.implication ? `<div class="text-xs text-slate-500">${f.implication}</div>` : ''}
+                        ${f.details ? `<div class="text-xs text-slate-400 mb-0.5">${esc(f.details)}</div>` : ''}
+                        ${f.implication ? `<div class="text-xs text-slate-500">${esc(f.implication)}</div>` : ''}
                         ${srcLine ? `<div class="text-[10px] text-slate-500 mt-1.5 uppercase tracking-wide">${srcLine}</div>` : ''}
                     </div>`;
                 });

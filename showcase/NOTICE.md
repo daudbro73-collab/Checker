@@ -1,15 +1,13 @@
-# AML Guard — Showcase Repository
+# AML Guard — Product Overview Material
 
-This repository is a **portfolio showcase** for AML Guard, a commercial crypto AML compliance platform.
+This folder contains portfolio/marketing material for AML Guard.
 
-## What's in this repo
+**Source code status:** the application source code is present in this repository
+under `backend/` (FastAPI service, workers, Telegram bot, templates, tests).
+This folder does not contain code.
 
-- `README.md` — Product overview, architecture, API reference, tech stack
-- `docs/` — Detailed technical documentation
-- `assets/` — Screenshots and demo materials
+For the verified feature list, known limitations and deployment requirements see:
 
-## Source code
-
-Source code is **proprietary**. This repo does not contain any application code.
-
-Interested in integration or custom compliance solutions? See contact info in README.
+- root `README.md` — product, API and quick start
+- `DEPLOY_GUIDE.md` — server deployment
+- `AUDIT_REPORT.md` — audit findings and their remediation status

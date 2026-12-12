@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from config import get_settings
 from database import Payment, User
 from dependencies import get_current_user, get_db
+from rate_limit import limiter
 from services.chain import ChainService
 from services.deposit_pool import assign_deposit_address, get_active_addresses, pool_status, sync_all_pools
 from services.payment_fulfill import PaymentRejected, verify_and_fulfill_crypto_payment
@@ -103,7 +104,9 @@ async def deposit_pool_screen_now(
 
 
 @router.post("/create")
+@limiter.limit(settings.RATE_LIMIT_PAYMENT)
 async def create_payment(
+    request: Request,
     body: CreatePaymentBody,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -165,7 +168,9 @@ async def create_payment(
 
 
 @router.post("/confirm")
+@limiter.limit(settings.RATE_LIMIT_PAYMENT)
 async def confirm_payment(
+    request: Request,
     body: ConfirmPaymentBody,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -264,7 +269,15 @@ async def payment_webhook(
     import os
 
     webhook_secret = os.getenv("WEBHOOK_SECRET", "")
-    if webhook_secret:
+    if not webhook_secret:
+        # In production an unauthenticated webhook is a hard error.
+        if settings.is_production:
+            raise HTTPException(status_code=503, detail="Webhook is not configured")
+        import logging
+        logging.getLogger(__name__).warning(
+            "WEBHOOK_SECRET not set — webhook endpoint is unauthenticated (dev only)."
+        )
+    else:
         signature = request.headers.get("X-Webhook-Signature", "")
         body = await request.body()
         expected = _hmac.new(
@@ -274,13 +287,6 @@ async def payment_webhook(
         ).hexdigest()
         if not _hmac.compare_digest(expected, signature):
             raise HTTPException(status_code=401, detail="Invalid webhook signature")
-    else:
-        # No secret configured — log warning, accept only known providers
-        import logging
-        logging.getLogger(__name__).warning(
-            "WEBHOOK_SECRET not set — webhook endpoint is unauthenticated. "
-            "Set WEBHOOK_SECRET in .env for production."
-        )
 
     known_providers = ("sbp", "card_rub", "yookassa", "tbank")
     if provider_id not in known_providers:

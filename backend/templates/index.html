@@ -1032,6 +1032,19 @@
             
         };
 
+
+        // ── XSS-safe rendering helper ─────────────────────────────────────
+        // Use for ANY value that comes from the API, a user or a third party.
+        function esc(v) {
+            if (v === null || v === undefined) return '';
+            return String(v)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         // Check auth on load
         async function initAuth() {
             const token = localStorage.getItem('token');
@@ -1243,17 +1256,17 @@
                     return;
                 }
                 el.innerHTML = list.map(m => {
-                    const name = m.label || (m.address.slice(0, 8) + '…');
-                    const lvl = m.last_level || '—';
-                    const sc = m.last_score != null ? m.last_score : '—';
+                    const name = m.label ? esc(m.label) : esc((m.address || '').slice(0, 8) + '…');
+                    const lvl = esc(m.last_level || '—');
+                    const sc = esc(m.last_score != null ? m.last_score : '—');
                     return `<div class="flex items-center justify-between gap-2 py-2 border-b border-slate-800 last:border-0">
                         <div class="min-w-0">
-                            <div class="text-white font-medium truncate">${name} <span class="text-slate-500 text-xs">${m.chain}</span></div>
-                            <div class="text-[10px] font-mono text-slate-500 truncate">${m.address}</div>
+                            <div class="text-white font-medium truncate">${name} <span class="text-slate-500 text-xs">${esc(m.chain)}</span></div>
+                            <div class="text-[10px] font-mono text-slate-500 truncate">${esc(m.address)}</div>
                         </div>
                         <div class="flex items-center gap-2 shrink-0">
                             <span class="text-xs font-bold text-cyan-300">${lvl} ${sc}</span>
-                            <button onclick="removeMonitor(${m.id})" class="text-slate-500 hover:text-red-400 text-xs">✕</button>
+                            <button onclick="removeMonitor(${Number(m.id)})" class="text-slate-500 hover:text-red-400 text-xs">✕</button>
                         </div>
                     </div>`;
                 }).join('');
@@ -1318,9 +1331,9 @@
                     const statusClass = p.status === 'completed' ? 'text-green-400' : 'text-yellow-400';
                     const row = `
                         <tr>
-                            <td class="p-3 text-slate-400">${date}</td>
-                            <td class="p-3 font-mono text-white">$${p.amount.toFixed(2)}</td>
-                            <td class="p-3 ${statusClass} font-bold text-[10px] uppercase">${p.status}</td>
+                            <td class="p-3 text-slate-400">${esc(date)}</td>
+                            <td class="p-3 font-mono text-white">$${esc(Number(p.amount || 0).toFixed(2))}</td>
+                            <td class="p-3 ${statusClass} font-bold text-[10px] uppercase">${esc(p.status)}</td>
                         </tr>
                     `;
                     payBody.innerHTML += row;
@@ -1339,13 +1352,16 @@
                     if(c.risk_score > 75) riskColor = "text-red-400";
                     else if(c.risk_score > 40) riskColor = "text-yellow-400";
 
+                    // Address goes into a JS string argument: JSON-encode, then escape.
+                    const chainArg = esc(JSON.stringify(String(c.chain || '')));
+                    const addrArg = esc(JSON.stringify(String(c.address || '')));
                     const row = `
-                        <tr class="hover:bg-slate-800/30 transition cursor-pointer" onclick="loadPastCheck('${c.chain}', '${c.address}')">
-                            <td class="p-3 text-slate-400">${date}</td>
+                        <tr class="hover:bg-slate-800/30 transition cursor-pointer" onclick='loadPastCheck(${chainArg}, ${addrArg})'>
+                            <td class="p-3 text-slate-400">${esc(date)}</td>
                             <td class="p-3 font-mono text-cyan-400 text-[10px] break-all">
-                                <span class="text-slate-500 mr-1">[${c.chain}]</span> ${c.address}
+                                <span class="text-slate-500 mr-1">[${esc(c.chain)}]</span> ${esc(c.address)}
                             </td>
-                            <td class="p-3 ${riskColor} font-bold">${c.risk_score}</td>
+                            <td class="p-3 ${riskColor} font-bold">${esc(c.risk_score)}</td>
                         </tr>
                     `;
                     checkBody.innerHTML += row;
@@ -1893,14 +1909,14 @@
 
                         li.className = `flex flex-col ${bgColor} p-4 rounded border ${borderColor} mb-3`;
                         
-                        const srcLine = [f.source, f.source_date, f.confidence ? (f.confidence + ' confidence') : null, f.signal_type].filter(Boolean).join(' · ');
+                        const srcLine = [f.source, f.source_date, f.confidence ? (f.confidence + ' confidence') : null, f.signal_type].filter(Boolean).map(esc).join(' · ');
                         li.innerHTML = `
                             <div class="flex items-center mb-2 flex-wrap gap-2">
-                                <span class="font-bold ${textColor} text-sm px-2 py-0.5 rounded bg-black/20 border border-white/5">[${f.level}]</span> 
-                                <span class="text-slate-200 font-semibold">${f.desc || ''}</span>
+                                <span class="font-bold ${textColor} text-sm px-2 py-0.5 rounded bg-black/20 border border-white/5">[${esc(f.level)}]</span> 
+                                <span class="text-slate-200 font-semibold">${esc(f.desc)}</span>
                             </div>
-                            <div class="text-xs text-slate-400 mb-1">${f.details || ''}</div>
-                            <div class="text-xs text-slate-500">${f.implication || ''}</div>
+                            <div class="text-xs text-slate-400 mb-1">${esc(f.details)}</div>
+                            <div class="text-xs text-slate-500">${esc(f.implication)}</div>
                             ${srcLine ? `<div class="text-[10px] text-slate-500 mt-2 uppercase tracking-wide">${srcLine}</div>` : ''}
                         `;
                         riskList.appendChild(li);
@@ -1918,13 +1934,16 @@
                 if (data.chain_data.tx_list && data.chain_data.tx_list.length > 0) {
                     data.chain_data.tx_list.forEach(tx => {
                         const date = tx.timestamp ? new Date(tx.timestamp * 1000).toLocaleDateString() : 'N/A';
+                        const rawUrl = String(tx.explorer_url || '');
+                        const safeUrl = /^https?:\/\//i.test(rawUrl) ? esc(rawUrl) : '#';
+                        const hash = String(tx.hash || '');
                         const row = `
                             <tr class="border-b border-slate-800 hover:bg-slate-800/50 transition">
-                                <td class="p-3 font-mono text-xs text-cyan-400"><a href="${tx.explorer_url}" target="_blank">${tx.hash.substring(0, 10)}...</a></td>
-                                <td class="p-3 font-mono text-xs">${tx.from.substring(0, 8)}...</td>
-                                <td class="p-3 font-mono text-xs">${tx.to.substring(0, 8)}...</td>
-                                <td class="p-3 font-bold">${tx.value}</td>
-                                <td class="p-3 text-xs text-slate-500">${date}</td>
+                                <td class="p-3 font-mono text-xs text-cyan-400"><a href="${safeUrl}" rel="noopener noreferrer" target="_blank">${esc(hash.substring(0, 10))}...</a></td>
+                                <td class="p-3 font-mono text-xs">${esc(String(tx.from || '').substring(0, 8))}...</td>
+                                <td class="p-3 font-mono text-xs">${esc(String(tx.to || '').substring(0, 8))}...</td>
+                                <td class="p-3 font-bold">${esc(tx.value)}</td>
+                                <td class="p-3 text-xs text-slate-500">${esc(date)}</td>
                             </tr>
                         `;
                         tbody.innerHTML += row;

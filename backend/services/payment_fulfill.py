@@ -12,6 +12,27 @@ from services.deposit_screening import REJECT, REVIEW, screen_address, screening
 settings = get_settings()
 
 
+def _within_referral_cap(db: Session, referrer: User, candidate: float) -> bool:
+    """Rolling 7-day cap on total referral bonuses paid to one referrer."""
+    from datetime import datetime, timedelta
+    from sqlalchemy import func
+
+    cap = settings.REFERRAL_MAX_BONUS_TOTAL
+    if cap <= 0:
+        return False
+    since = datetime.utcnow() - timedelta(days=7)
+    try:
+        total = db.query(func.coalesce(func.sum(Payment.amount), 0.0)).filter(
+            Payment.user_id == referrer.id,
+            Payment.status == "completed",
+            Payment.tx_hash.like("ref_bonus_%"),
+            Payment.created_at >= since,
+        ).scalar()
+    except Exception:
+        total = 0.0
+    return float(total or 0.0) + candidate <= cap
+
+
 async def verify_and_fulfill_crypto_payment(
     db: Session,
     *,
@@ -114,8 +135,11 @@ async def verify_and_fulfill_crypto_payment(
     if current_user.referrer_id:
         referrer = db.query(User).filter(User.id == current_user.referrer_id).first()
         if referrer:
-            referrer_bonus = round(amount * settings.REFERRER_BONUS_RATE, 2)
-            if referrer_bonus > 0:
+            # Revenue share on every top-up, but only for real (verified) payments
+            # and capped per rolling week to stop referral farming.
+            candidate = round(amount * settings.REFERRER_BONUS_RATE, 2)
+            if candidate > 0 and _within_referral_cap(db, referrer, candidate):
+                referrer_bonus = candidate
                 referrer.balance = round((referrer.balance or 0) + referrer_bonus, 4)
                 db.add(referrer)
                 db.add(Payment(
@@ -137,6 +161,10 @@ async def verify_and_fulfill_crypto_payment(
                 tx_hash=f"ref_welcome_{tx_hash}",
                 product="referral",
             ))
+            # One-time referral check bonus, granted at first paid top-up only
+            if referrer and _within_referral_cap(db, referrer, settings.REFERRAL_CHECK_BONUS):
+                from services.billing import grant_referral_check_bonus
+                grant_referral_check_bonus(db, current_user, referrer)
 
     db.commit()
     return {
