@@ -34,4 +34,27 @@ def _schema():
             f"alembic upgrade head failed:\n{result.stdout}\n{result.stderr}",
             returncode=1,
         )
+
+    # Alembic creates the schema but leaves the data alone, and several tests
+    # create users with fixed e-mails. Without this, the second run against the
+    # same database fails with "duplicate key value violates unique constraint
+    # ix_users_email" — on SQLite and PostgreSQL alike. Truncating here keeps
+    # the session fixture intact and makes repeated runs reproducible instead
+    # of depending on which database file happens to be lying around.
+    from sqlalchemy import inspect, text
+
+    from database import engine
+
+    with engine.begin() as conn:
+        tables = [t for t in inspect(conn).get_table_names() if t != "alembic_version"]
+        if tables:
+            quoted = ", ".join(f'"{t}"' for t in tables)
+            if db_url.startswith("sqlite"):
+                # SQLite has no multi-table DELETE; PostgreSQL's TRUNCATE does,
+                # which is why the two engines need different statements here.
+                for table in tables:
+                    conn.execute(text(f'DELETE FROM "{table}"'))
+            else:
+                conn.execute(text(f"TRUNCATE {quoted} RESTART IDENTITY CASCADE"))
+
     yield

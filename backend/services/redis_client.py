@@ -85,23 +85,39 @@ def cache_delete_prefix(prefix: str) -> int:
     return removed
 
 
+#: Check-and-increment must be one atomic step. The previous version read the
+#: counter, compared it in Python, and only then issued INCR. Two workers under
+#: that window both saw "under the limit" and both incremented. Measured with 12
+#: processes x 200 increments against a real Redis and a limit of 1000: the
+#: counter reached 1008, i.e. the daily quota leaked by 8 checks. Lua runs on
+#: the Redis server, so the read, the comparison and the increment cannot be
+#: interleaved by another client.
+_COUNT_AND_INCR_LUA = """
+local current = tonumber(redis.call('GET', KEYS[1]) or '0')
+local limit = tonumber(ARGV[1])
+if current >= limit then
+    return {0, 0}
+end
+local new = redis.call('INCR', KEYS[1])
+if new == 1 then
+    redis.call('EXPIRE', KEYS[1], 86400)
+end
+return {1, math.max(0, limit - new)}
+"""
+
+
 def count_and_incr_daily(bucket: str, limit: int) -> tuple[bool, int]:
     """
     Returns (allowed, remaining). Increments only if under limit.
+
+    Atomic under concurrency: see _COUNT_AND_INCR_LUA.
     """
     key = f"rl:{bucket}:{time.strftime('%Y%m%d')}"
     r = get_redis()
     if r:
         try:
-            current = int(r.get(key) or 0)
-            if current >= limit:
-                return False, 0
-            pipe = r.pipeline()
-            pipe.incr(key)
-            pipe.expire(key, 86400)
-            pipe.execute()
-            remaining = max(0, limit - current - 1)
-            return True, remaining
+            allowed, remaining = r.eval(_COUNT_AND_INCR_LUA, 1, key, int(limit))
+            return bool(int(allowed)), int(remaining)
         except Exception:
             pass
 

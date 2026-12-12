@@ -11,12 +11,18 @@ concurrency:
 
 jobs:
   backend:
-    name: Backend (Python ${{ matrix.python-version }})
+    name: Backend (${{ matrix.db }}, Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.12"]
+        # Both engines are tested, because they are not interchangeable and the
+        # production one is not SQLite. A PostgreSQL-only failure had been hiding
+        # here: ROUND(double precision, integer) does not exist in PostgreSQL, so
+        # the balance-credit statement raised on every credit. SQLite accepts it,
+        # so the single-engine suite was green the whole time.
+        db: ["sqlite", "postgres"]
 
     defaults:
       run:
@@ -25,7 +31,33 @@ jobs:
     env:
       SECRET_KEY: ci_test_secret_key_0123456789abcdef0123456789abcdef
       ENVIRONMENT: development
-      DATABASE_URL: sqlite:///./_ci.db
+      DATABASE_URL: ${{ matrix.db == 'postgres' && 'postgresql://postgres:postgres@localhost:5432/checker' || 'sqlite:///./_ci.db' }}
+      # A real Redis in CI, so the quota counter is exercised on the path
+      # production uses instead of the per-process memory fallback.
+      REDIS_URL: redis://localhost:6379/0
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: checker
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     steps:
       - uses: actions/checkout@v4
@@ -121,5 +153,18 @@ jobs:
           cat /tmp/alembic.log
           alembic heads
 
+      # Downgrade must work too: a broken downgrade means a failed deploy cannot
+      # be rolled back. Runs against whichever engine this matrix entry uses.
+      - name: Migrations are reversible
+        run: |
+          alembic downgrade base
+          alembic upgrade head
+
       - name: Run tests
+        run: pytest tests/ -q --no-header
+
+      # The suite must be repeatable on the same database. It used to fail on the
+      # second run ("duplicate key value violates unique constraint ix_users_email")
+      # because the schema fixture created the schema but never cleared the data.
+      - name: Suite is repeatable on a dirty database
         run: pytest tests/ -q --no-header

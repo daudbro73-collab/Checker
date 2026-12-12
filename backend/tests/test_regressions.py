@@ -742,11 +742,15 @@ def test_wsgi_entrypoint_is_callable_by_a_wsgi_server():
 
 
 def test_sql_credits_do_not_leave_float_noise_in_balance():
-    """Money is stored as Float; SQL increments must round, not accumulate noise.
+    """SQL increments must round, not accumulate binary-float noise.
 
     Three consecutive atomic credits of 0.1/0.2/0.07 left 0.37000000000000005 in
     the row, which then reached users through /auth/me and admin reports.
+
+    Money columns are NUMERIC(18, 6) now, so the value comes back as Decimal
+    and can be compared exactly rather than with a tolerance.
     """
+    from decimal import Decimal
     import uuid
 
     from database import SessionLocal, User
@@ -764,7 +768,9 @@ def test_sql_credits_do_not_leave_float_noise_in_balance():
             _increment_user(db, uid, "balance", amount)
             db.commit()
         db.expire_all()
-        assert db.get(User, uid).balance == 0.37
+        balance = db.get(User, uid).balance
+        assert isinstance(balance, Decimal), f"money must not be float, got {type(balance)}"
+        assert balance == Decimal("0.370000"), balance
     finally:
         db.close()
 
@@ -1140,3 +1146,57 @@ def test_csp_blocks_inline_script_everywhere():
         assert not re.search(
             r"\.\s*on(?:click|change|input|submit)\s*=", src
         ), f"property-assigned handler in {name}"
+
+
+def test_daily_quota_is_atomic_on_redis():
+    """The quota counter must not overshoot under concurrent workers.
+
+    The original implementation did GET -> compare in Python -> INCR. Twelve
+    processes making 200 increments each against a limit of 1000 pushed the
+    counter to 1008: every worker that read the counter just below the limit
+    was allowed through. The check-and-increment now runs as one Lua script on
+    the Redis server.
+
+    Skipped when no Redis is reachable, because the in-memory fallback is
+    per-process by construction and would prove nothing here.
+    """
+    import threading
+    import time as _time
+    import uuid
+
+    import pytest
+
+    from services import redis_client as rc
+
+    client = rc.get_redis()
+    if not client:
+        pytest.skip("no Redis available (memory fallback is per-process)")
+
+    bucket = "test_atomic_" + uuid.uuid4().hex[:8]
+    key = f"rl:{bucket}:{_time.strftime('%Y%m%d')}"
+    client.delete(key)
+
+    limit = 200
+    allowed = []
+    lock = threading.Lock()
+
+    def worker():
+        local = 0
+        for _ in range(60):
+            ok, _remaining = rc.count_and_incr_daily(bucket, limit)
+            if ok:
+                local += 1
+        with lock:
+            allowed.append(local)
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    total = sum(allowed)
+    stored = int(client.get(key) or 0)
+    client.delete(key)
+    assert stored == limit, f"counter overshot: {stored}, limit is {limit}"
+    assert total == limit, f"{total} requests allowed, limit is {limit}"

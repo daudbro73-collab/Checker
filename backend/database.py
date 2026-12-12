@@ -16,9 +16,9 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
-    Float,
     ForeignKey,
     Integer,
+    Numeric,
     String,
     Text,
     create_engine,
@@ -41,7 +41,7 @@ class User(Base):
     username = Column(String, nullable=True)
     email = Column(String, unique=True, index=True, nullable=True)
     hashed_password = Column(String, nullable=True)
-    balance = Column(Float, default=0.0)
+    balance = Column(Numeric(18, 6), default=0, server_default="0")
     check_credits = Column(Integer, default=0)  # prepaid package checks
     is_admin = Column(Boolean, default=False)
     is_active = Column(Boolean, default=True)
@@ -69,7 +69,7 @@ class Payment(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"))
-    amount = Column(Float)
+    amount = Column(Numeric(18, 6))
     currency = Column(String, default="USDT")
     status = Column(String, default="pending")
     tx_hash = Column(String, unique=True, index=True, nullable=True)
@@ -101,7 +101,7 @@ class DepositAddress(Base):
     chain = Column(String, index=True)  # TRON | ETH
     status = Column(String, default="standby", index=True)  # active | standby | quarantine | retired
     slot = Column(Integer, nullable=True)  # 1..N for active slots
-    balance_usdt = Column(Float, default=0.0)
+    balance_usdt = Column(Numeric(18, 6), default=0, server_default="0")
     reserved_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     reserved_until = Column(DateTime, nullable=True)
     last_assigned_at = Column(DateTime, nullable=True)
@@ -123,7 +123,7 @@ class DepositSweepLog(Base):
     id = Column(Integer, primary_key=True, index=True)
     deposit_address_id = Column(Integer, ForeignKey("deposit_addresses.id"))
     chain = Column(String)
-    balance_usdt = Column(Float, default=0.0)
+    balance_usdt = Column(Numeric(18, 6), default=0, server_default="0")
     senders_json = Column(Text, nullable=True)
     screening_result = Column(String)  # pass | quarantine
     action = Column(String)  # sweep_ready | quarantined | no_balance | manual_sweep

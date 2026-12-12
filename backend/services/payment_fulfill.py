@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from sqlalchemy import func
+from sqlalchemy import Numeric, cast, func
 from sqlalchemy.orm import Session
 
 from config import get_settings
@@ -28,13 +28,19 @@ def _increment_user(db: Session, user_id: int, column: str, delta: float) -> Non
 
     Money columns are rounded to 4 decimals in the same statement. Stored as
     Float, three consecutive SQL credits of 0.1/0.2/0.07 leave
-    0.37000000000000005 in the row; SQLite/Postgres ROUND keeps the value clean
-    without pulling it back into Python (which would reintroduce the race).
+    0.37000000000000005 in the row; SQL rounding keeps the value clean without
+    pulling it back into Python (which would reintroduce the race).
+
+    The explicit cast is not cosmetic: ROUND(double precision, integer) does
+    not exist in PostgreSQL, so `round(expr, 4)` on a Float column raises
+    "function round(double precision, integer) does not exist". SQLite accepts
+    it, which is why the SQLite-only test run never caught it. Casting to
+    NUMERIC first makes the rounding exact and works on both engines.
     """
     col = getattr(User, column)
     expr = func.coalesce(col, 0) + delta
     if column in MONEY_COLUMNS:
-        expr = func.round(expr, 4)
+        expr = func.round(cast(expr, Numeric(18, 6)), 4)
     db.query(User).filter(User.id == user_id).update(
         {col: expr}, synchronize_session=False
     )
