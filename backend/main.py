@@ -208,6 +208,14 @@ def health():
 
     status["chains"] = sorted(ALLOWED_CHAINS)
     status["price_per_check"] = settings.PRICE_PER_CHECK
+
+    # The container healthcheck is `curl -f /health`, which only fails on a
+    # non-2xx status. Returning 200 while the database is down marked the API
+    # healthy, and `depends_on: service_healthy` then started the bot and worker
+    # against a dead database. Redis has an in-memory fallback, so only the DB
+    # can make this endpoint unhealthy.
+    if status["checks"].get("database") != "ok":
+        raise HTTPException(status_code=503, detail=status)
     return status
 
 

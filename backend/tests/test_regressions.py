@@ -424,3 +424,33 @@ def test_request_id_is_echoed_and_safe():
     missing = client.get("/definitely-not-a-route")
     assert missing.status_code == 404
     assert missing.headers.get("X-Request-ID")
+
+
+def test_health_reports_503_when_database_is_down():
+    """`curl -f /health` is the container healthcheck; it only fails on non-2xx.
+
+    Returning 200 with status='degraded' marked a dead-database API as healthy,
+    and `depends_on: service_healthy` then booted the bot/worker anyway.
+    """
+    from fastapi.testclient import TestClient
+
+    import database
+    import main
+
+    client = TestClient(main.app, raise_server_exceptions=False)
+    assert client.get("/health").status_code == 200
+
+    original = database.SessionLocal
+
+    class _Dead:
+        def __init__(self, *a, **kw):
+            raise RuntimeError("database is down")
+
+    database.SessionLocal = _Dead
+    try:
+        resp = client.get("/health")
+    finally:
+        database.SessionLocal = original
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"]["checks"]["database"].startswith("error:")

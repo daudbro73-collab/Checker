@@ -143,9 +143,10 @@ cp .env.example backend/.env
 
 # 3. Install
 cd backend && python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements.lock   # exact pinned versions (CI tests this set)
+# requirements.txt lists ranges and is what you edit to add/upgrade a dependency
 
-# 4. Init DB
+# 4. Init DB (Alembic owns the schema in every environment — never create_all)
 alembic upgrade head
 python scripts/seed_admin.py   # requires ADMIN_PASSWORD in production
 ```
@@ -158,8 +159,16 @@ cp .env.example .env   # fill all secrets (WEBHOOK_SECRET is required in prod)
 docker compose up -d   # api + postgres + redis + worker + bot
 ```
 
-The image is built on **Python 3.12** and runs as a non-root user with a
-`/health` healthcheck. Migrations run automatically before the API starts.
+The image is built on **Python 3.12**, installs `requirements.lock`, and runs as
+a non-root user. Migrations run automatically before the API starts.
+
+Every container has a real liveness check, not a `sys.exit(0)` stub:
+
+| Service | Check |
+|---|---|
+| `aml-backend` | `curl -f http://localhost:8000/health` |
+| `aml-worker` | `healthcheck_worker.py` — fails if the heartbeat is >5 min old |
+| `aml-bot` | `healthcheck_bot.py` — same, for Telegram polling |
 
 ---
 
@@ -222,8 +231,11 @@ Checker/
 cd backend && pytest tests/ -v --tb=short
 ```
 
-CI runs the same suite (plus `pyflakes` fatal-error gate and `alembic upgrade head`)
-on every push via `.github/workflows/ci.yml`.
+CI runs the same suite on every push via `.github/workflows/ci.yml`:
+`pyflakes` fatal-error gate → import app → *import must not create schema* →
+`alembic upgrade head` (console script, as in Docker) → pytest. It installs from
+`requirements.lock` and fails if `requirements.txt` resolves to different
+versions, so the deploy path is the one that gets tested.
 
 Covers: Stars fulfillment idempotency · Stars↔USD conversion · USDT payment sessions · JWT auth flow · HMAC Telegram validation · graph expansion depth · deposit pool rotation · billing deductions
 
