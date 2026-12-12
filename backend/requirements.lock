@@ -2,6 +2,7 @@
 # Generated from an environment where the full test suite passes.
 # Install with: pip install -r requirements.lock
 # Requires Python 3.11+ (CI also runs 3.12).
+a2wsgi==1.10.11
 aiofiles==24.1.0
 aiogram==3.25.0
 aiohappyeyeballs==2.7.1

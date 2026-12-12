@@ -707,3 +707,35 @@ def test_balance_credit_is_atomic_too():
         assert check.get(User, uid).balance == 15.0
     finally:
         check.close()
+
+
+def test_wsgi_entrypoint_is_callable_by_a_wsgi_server():
+    """PythonAnywhere calls application(environ, start_response).
+
+    wsgi.py used to wrap the ASGI app in Starlette's WSGIMiddleware, which takes
+    a *WSGI* app and returns another ASGI callable — every request died with
+    'WSGIMiddleware.__call__() missing 1 required positional argument: send'.
+    """
+    import io
+
+    import wsgi
+
+    result = {}
+
+    def start_response(status, headers, exc_info=None):
+        result["status"] = status
+        result["headers"] = headers
+
+    environ = {
+        "REQUEST_METHOD": "GET", "PATH_INFO": "/health", "QUERY_STRING": "",
+        "SERVER_NAME": "testserver", "SERVER_PORT": "80", "SERVER_PROTOCOL": "HTTP/1.1",
+        "wsgi.version": (1, 0), "wsgi.url_scheme": "http", "wsgi.input": io.BytesIO(b""),
+        "wsgi.errors": io.StringIO(), "wsgi.multithread": False,
+        "wsgi.multiprocess": False, "wsgi.run_once": False,
+    }
+    body = b"".join(wsgi.application(environ, start_response))
+
+    assert result["status"].startswith("200"), result["status"]
+    assert b'"status"' in body
+    header_names = {h[0].lower() for h in result["headers"]}
+    assert "x-request-id" in header_names, "middleware chain must survive the WSGI hop"

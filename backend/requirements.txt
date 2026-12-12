@@ -26,3 +26,5 @@ pytest-asyncio>=0.23
 
 # Test-only dependencies (kept here so `pytest` works after a plain install)
 pytest-timeout>=2.3,<3.0
+# WSGI adapter for hosts that cannot run ASGI (wsgi.py -> PythonAnywhere)
+a2wsgi>=1.10,<2.0
