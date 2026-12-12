@@ -182,6 +182,74 @@ async def verify_and_fulfill_crypto_payment(
     }
 
 
+def resolve_pending_review(
+    db: Session,
+    *,
+    payment: Payment,
+    approve: bool,
+    admin_note: str = "",
+) -> dict:
+    """
+    Manual decision for a payment that screening parked in `pending_review`.
+
+    Before this existed, a REVIEW verdict left the user's crypto payment with no
+    way to be credited or rejected — the funds were stuck forever.
+
+    approve=True  -> mark completed and credit the user exactly as auto-fulfill would
+    approve=False -> mark rejected (funds stay in the deposit address for manual return)
+
+    Idempotent: calling twice on an already-processed payment returns its state.
+    """
+    from services.billing import apply_package
+
+    if payment.status not in ("pending_review", "completed", "rejected"):
+        raise ValueError(f"Payment in unexpected state: {payment.status}")
+
+    if payment.status == "pending_review":
+        if approve:
+            user = db.query(User).filter(User.id == payment.user_id).first()
+            if not user:
+                raise ValueError("Payment user no longer exists")
+
+            product = payment.product or "balance"
+            amount = float(payment.amount or 0)
+
+            if product in settings.PACKAGES:
+                apply_package(db, user, product)
+                credits_added = settings.PACKAGES[product]["checks"]
+            elif product == "single_check":
+                user.check_credits = (user.check_credits or 0) + 1
+                credits_added = 1
+                db.add(user)
+            else:
+                user.balance = round((user.balance or 0) + amount, 4)
+                credits_added = 0
+
+            payment.status = "completed"
+            payment.screening_status = "manual_approved"
+            note = f"manual_approve_by_admin: {admin_note}".strip()
+        else:
+            payment.status = "rejected"
+            payment.screening_status = "manual_rejected"
+            credits_added = 0
+            note = f"manual_reject_by_admin: {admin_note}".strip()
+
+        detail = payment.screening_detail or ""
+        payment.screening_detail = (detail + "\n" + note).strip()[:4000]
+        db.add(payment)
+        db.commit()
+    else:
+        credits_added = 0
+
+    return {
+        "payment_id": payment.id,
+        "status": payment.status,
+        "credits_added": credits_added,
+        "user_id": payment.user_id,
+        "amount": payment.amount,
+    }
+
+
 class PaymentRejected(Exception):
     def __init__(self, message: str, *, quarantine: bool = False, screening=None, pending_review: bool = False):
         super().__init__(message)

@@ -15,7 +15,6 @@ from config import get_settings
 from database import ApiKey, CheckHistory, Dispute, Payment, User
 from dependencies import get_current_user, get_db
 from rate_limit import limiter
-from services.billing import apply_package
 from services.chain import ChainService
 
 router = APIRouter(prefix="/auth", tags=["account"])

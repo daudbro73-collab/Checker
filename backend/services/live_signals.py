@@ -129,13 +129,6 @@ async def _bsc_is_blacklisted(address: str) -> bool:
 async def _tron_is_blacklisted(address: str) -> bool:
     # TronGrid wallet/triggerconstantcontract
     url = "https://api.trongrid.io/wallet/triggerconstantcontract"
-    body = {
-        "owner_address": address,
-        "contract_address": USDT_TRON,
-        "function_selector": "isBlackListed(address)",
-        "parameter": "",
-        "visible": True,
-    }
     # Encode address parameter via TronGrid helper is flaky; try events/account API fallback
     # Alternative: Trongrid /v1/accounts does not expose blacklist.
     # Use solidty-style via fullnode with hex owner.

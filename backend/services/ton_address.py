@@ -79,7 +79,6 @@ def parse_and_validate_ton_address(addr_str: str) -> Tuple[bool, Optional[str], 
             if stored_crc != calc_crc:
                 return False, "Invalid TON address CRC16 checksum", None
 
-            flags = data_part[0]
             wc_byte = data_part[1]
             wc = wc_byte if wc_byte < 128 else (wc_byte - 256)
             account_id_hex = data_part[2:34].hex().lower()

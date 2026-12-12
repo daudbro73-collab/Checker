@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import logging
-from typing import Optional
 
 import httpx
 

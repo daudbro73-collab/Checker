@@ -262,3 +262,106 @@ def test_security_headers_present():
     assert resp.headers.get("X-Content-Type-Options") == "nosniff"
     assert resp.headers.get("X-Frame-Options") == "SAMEORIGIN"
     assert "Referrer-Policy" in resp.headers
+
+
+# ── 11. pending_review: админ может разобрать «застрявший» платёж ───────────
+
+def _make_user(db, email, admin=False, balance=0.0):
+    from database import User
+    from services.auth import get_password_hash
+
+    u = User(
+        email=email,
+        hashed_password=get_password_hash("password123"),
+        balance=balance,
+        check_credits=0,
+        is_admin=admin,
+        is_active=True,
+    )
+    db.add(u)
+    db.commit()
+    db.refresh(u)
+    return u
+
+
+def test_admin_can_approve_pending_payment_and_credit_user():
+    """REVIEW verdict used to leave funds stuck with no exit path."""
+    from database import Payment, SessionLocal, init_db
+    from services.payment_fulfill import resolve_pending_review
+
+    init_db()
+    db = SessionLocal()
+    try:
+        user = _make_user(db, "pending-approve@test.local", balance=0.0)
+        p = Payment(
+            user_id=user.id,
+            amount=5.0,
+            currency="USDT",
+            status="pending_review",
+            tx_hash="0xpendingapprove",
+            product="balance",
+            screening_status="review",
+        )
+        db.add(p)
+        db.commit()
+        db.refresh(p)
+
+        result = resolve_pending_review(db, payment=p, approve=True, admin_note="manual KYC ok")
+        db.refresh(user)
+
+        assert result["status"] == "completed"
+        assert user.balance == 5.0
+        assert "manual_approve_by_admin" in (p.screening_detail or "")
+    finally:
+        db.close()
+
+
+def test_admin_can_reject_pending_payment_without_credit():
+    from database import Payment, SessionLocal, init_db
+    from services.payment_fulfill import resolve_pending_review
+
+    init_db()
+    db = SessionLocal()
+    try:
+        user = _make_user(db, "pending-reject@test.local", balance=2.0)
+        p = Payment(
+            user_id=user.id,
+            amount=9.0,
+            currency="USDT",
+            status="pending_review",
+            tx_hash="0xpendingreject",
+            product="balance",
+            screening_status="review",
+        )
+        db.add(p)
+        db.commit()
+        db.refresh(p)
+
+        result = resolve_pending_review(db, payment=p, approve=False, admin_note="sanctioned sender")
+        db.refresh(user)
+
+        assert result["status"] == "rejected"
+        assert user.balance == 2.0  # unchanged
+        assert p.screening_status == "manual_rejected"
+    finally:
+        db.close()
+
+
+def test_admin_endpoints_require_admin():
+    import main
+    from database import SessionLocal
+    from services.auth import create_access_token
+
+    db = SessionLocal()
+    try:
+        plain = _make_user(db, "not-admin@test.local")
+        token = create_access_token(data={"sub": str(plain.id)})
+    finally:
+        db.close()
+
+    client = TestClient(main.app)
+    resp = client.get("/admin/stats", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 403
+
+    resp_anon = client.get("/admin/payments/pending")
+    assert resp_anon.status_code == 401

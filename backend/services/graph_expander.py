@@ -1,6 +1,8 @@
 import asyncio
+
 from services.chain import ChainService
-from services.sanctions import check_sanctions, bulk_check_sanctions
+from services.sanctions import bulk_check_sanctions
+
 
 class GraphExpanderService:
     @staticmethod
@@ -89,7 +91,6 @@ class GraphExpanderService:
             is_risky = risk.get("is_sanctioned", False)
             
             color = "#94a3b8" # Gray default (Hop 2)
-            label_suffix = ""
             
             if addr.lower() == address.lower(): 
                 return "#3b82f6", "Target", 60 # Blue

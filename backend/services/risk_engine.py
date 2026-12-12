@@ -210,7 +210,7 @@ def calculate_risk_score(sanctions_data, chain_data, address: str = ""):
         add_factor(
             lvl,
             f"Inbound exposure {exposure_pct:.1f}% (90d) to {cats}",
-            f"Share of inbound volume (dust-filtered, time-decayed) linked to risky entities.",
+            "Share of inbound volume (dust-filtered, time-decayed) linked to risky entities.",
             "Exposure-based estimate — not a direct sanction hit.",
             signal_type="sanctions",
             confidence="medium",

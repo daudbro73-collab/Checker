@@ -322,7 +322,7 @@ class ChainService:
                                 "balance": balance_usdt,
                                 "status": "GENUINE",
                             })
-            except Exception as e:
+            except Exception:
                 pass
 
             # 3. Optional BscScan API V2 if key is configured

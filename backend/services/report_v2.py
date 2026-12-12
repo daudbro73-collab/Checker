@@ -621,26 +621,18 @@ def create_premium_pdf(filename, data):
     if score >= 75:
         risk_level = "CRITICAL"
         risk_color = COLOR_CRITICAL
-        risk_bg = COLOR_CRITICAL_BG
-        risk_border = COLOR_CRITICAL_BORDER
         risk_label = tr["risk_label_critical"]
     elif score >= 40:
         risk_level = "RISK"
         risk_color = COLOR_RISK
-        risk_bg = COLOR_RISK_BG
-        risk_border = COLOR_RISK_BORDER
         risk_label = tr["risk_label_risk"]
     elif score >= 20:
         risk_level = "CAUTION"
         risk_color = COLOR_CAUTION
-        risk_bg = COLOR_CAUTION_BG
-        risk_border = COLOR_CAUTION_BORDER
         risk_label = tr["risk_label_caution"]
     else:
         risk_level = "SAFE"
         risk_color = COLOR_SAFE
-        risk_bg = COLOR_SAFE_BG
-        risk_border = COLOR_SAFE_BORDER
         risk_label = tr["risk_label_safe"]
 
     now_utc = datetime.utcnow()
@@ -930,19 +922,15 @@ def create_premium_pdf(filename, data):
     if risk_level == "SAFE":
         cex_status = tr["cex_status_safe"]
         cex_status_col = COLOR_SAFE
-        cex_reason = tr["cex_reason_safe"]
     elif risk_level == "CAUTION":
         cex_status = tr["cex_status_caution"]
         cex_status_col = COLOR_CAUTION
-        cex_reason = tr["cex_reason_caution"]
     elif risk_level == "RISK":
         cex_status = tr["cex_status_risk"]
         cex_status_col = COLOR_RISK
-        cex_reason = tr["cex_reason_risk"]
     else:
         cex_status = tr["cex_status_critical"]
         cex_status_col = COLOR_CRITICAL
-        cex_reason = tr["cex_reason_critical"]
 
     c.setFont(font_bold, 8.5)
     c.setFillColor(cex_status_col)

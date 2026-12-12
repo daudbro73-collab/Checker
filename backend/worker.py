@@ -6,6 +6,7 @@ import signal
 from datetime import datetime, timezone
 
 from services.monitor_worker import monitor_loop, run_monitor_pass
+from services.redis_client import cache_set
 from services.sync_worker import worker_loop, run_sync_once
 from services.treasury_worker import run_daily_treasury_screen
 
@@ -18,6 +19,17 @@ logger = logging.getLogger(__name__)
 
 _shutdown_event = asyncio.Event()
 
+# Liveness marker read by healthcheck_worker.py (and useful for ops dashboards).
+HEARTBEAT_KEY = "worker:heartbeat"
+HEARTBEAT_TTL = 600  # 10 min; healthcheck allows 5 min of silence
+
+
+def _beat() -> None:
+    try:
+        cache_set(HEARTBEAT_KEY, datetime.now(timezone.utc).isoformat(), ttl_seconds=HEARTBEAT_TTL)
+    except Exception:
+        pass
+
 
 def _handle_signal(sig_name: str) -> None:
     logger.info(f"[worker] Received {sig_name}, initiating graceful shutdown...")
@@ -27,6 +39,7 @@ def _handle_signal(sig_name: str) -> None:
 async def treasury_loop():
     interval = int(os.getenv("TREASURY_SCREEN_INTERVAL_SECONDS", "86400"))
     while not _shutdown_event.is_set():
+        _beat()
         try:
             logger.info(f"[treasury] daily screen starting {datetime.now(timezone.utc).isoformat()}")
             report = await run_daily_treasury_screen()
@@ -48,7 +61,9 @@ async def main():
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, _handle_signal, sig.name)
 
+    _beat()
     await run_sync_once()
+    _beat()
     try:
         await run_daily_treasury_screen()
     except Exception as e:

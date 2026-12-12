@@ -8,7 +8,7 @@ Provides:
 import logging
 import os
 import re
-from typing import Dict, Any, List, Optional
+from typing import Any, Dict, List
 import httpx
 
 from services.ton_address import parse_and_validate_ton_address
@@ -192,7 +192,6 @@ class TonService:
                                 continue
 
                             # Normalize to raw for internal mapping
-                            sender_raw = sender_addr.lower()
                             recipient_raw = recipient_addr.lower()
                             target_is_recipient = recipient_raw == raw_addr.lower()
 

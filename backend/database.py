@@ -233,7 +233,6 @@ def _migrate_sqlite_columns():
     """Add new columns to existing SQLite tables without Alembic."""
     if not DATABASE_URL.startswith("sqlite"):
         return
-    import sqlalchemy as sa
     from sqlalchemy import inspect, text
 
     new_payment_cols = {

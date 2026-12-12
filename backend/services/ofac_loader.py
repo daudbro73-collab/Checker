@@ -1,14 +1,13 @@
 import httpx
 import asyncio
-from sqlalchemy.orm import Session
 import sys
 import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 try:
-    from backend.database import SessionLocal, SanctionedAddress, engine, init_db
+    from backend.database import SessionLocal, SanctionedAddress, init_db
 except ImportError:
-    from database import SessionLocal, SanctionedAddress, engine, init_db
+    from database import SessionLocal, SanctionedAddress, init_db
 import datetime
 
 # Publicly maintained list of OFAC sanctioned addresses

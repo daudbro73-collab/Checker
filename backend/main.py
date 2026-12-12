@@ -1,5 +1,4 @@
 import json
-import logging
 import os
 import secrets
 import tempfile
@@ -8,7 +7,7 @@ from typing import Optional
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from slowapi import _rate_limit_exceeded_handler
@@ -23,6 +22,7 @@ from routers import auth
 from routers import payments
 from routers import account
 from routers import monitors
+from routers import admin as admin_router
 from services.analysis import analyze_wallet, serialize_payload
 from services.billing import can_afford_check, charge_for_check, refund_check
 from services.address_validation import detect_input_kind
@@ -30,7 +30,7 @@ from services.graph_expander import GraphExpanderService
 from services.redis_client import count_and_incr_daily, get_redis, peek_daily
 from services.report_v2 import create_premium_pdf, compute_report_metadata
 from services.translations import get_trans, SUPPORTED_LANGS
-from rate_limit import limiter, get_real_client_ip, resolve_client_ip
+from rate_limit import limiter, get_real_client_ip
 
 settings = get_settings()
 ALLOWED_CHAINS = settings.ALLOWED_CHAINS
@@ -104,6 +104,7 @@ app.include_router(auth.router)
 app.include_router(account.router)
 app.include_router(monitors.router)
 app.include_router(payments.router)
+app.include_router(admin_router.router)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 static_dir = os.path.join(BASE_DIR, "static")
 templates_dir = os.path.join(BASE_DIR, "templates")
@@ -452,12 +453,6 @@ async def verify_report_page(report_id: str, request: Request, db: Session = Dep
         }, status_code=404)
 
     is_expired = bool(row.share_expires_at and row.share_expires_at < datetime.utcnow())
-    payload = json.loads(row.payload_json) if row.payload_json else {
-        "address": row.address,
-        "chain": row.chain,
-        "risk_score": row.risk_score,
-        "risk_level": row.risk_level,
-    }
 
     cex_profile = "Свободный ввод (Tier-1)"
     if row.risk_score >= 75:

@@ -5,7 +5,6 @@ Prefix: /auth
 import hashlib
 import hmac
 import json
-import os
 import secrets
 import urllib.parse
 from datetime import datetime
