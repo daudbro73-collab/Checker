@@ -9,7 +9,11 @@ python-multipart>=0.0.9
 aiofiles>=23.0,<25.0
 jinja2>=3.1,<4.0
 sqlalchemy>=2.0,<2.1
-passlib[bcrypt]>=1.7,<2.0
+passlib>=1.7,<2.0
+# Explicit: passlib needs the bcrypt backend, and extras are easy to lose when
+# resolving/pinning transitive deps (a lock built from extras dropped it and
+# auth died with MissingBackendError).
+bcrypt>=4.0,<6.0
 python-jose[cryptography]>=3.3,<4.0
 aiogram>=3.10,<3.26
 redis>=5.0,<6.0

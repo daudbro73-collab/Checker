@@ -13,8 +13,10 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
-COPY backend/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY backend/requirements.lock .
+# Deploy from the lock so rebuilds are reproducible: requirements.txt lists
+# ranges, and a fresh build could otherwise pick up a new (untested) release.
+RUN pip install --no-cache-dir -r requirements.lock
 
 COPY backend/ .
 

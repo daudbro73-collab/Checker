@@ -23,7 +23,7 @@ source venv/bin/activate
 pip install --upgrade pip
 
 # Устанавливаем библиотеки
-pip install -r requirements_full.txt
+pip install -r requirements.lock   # точные версии, проверено полным тест-сьютом
 ```
 
 ## Шаг 3: Настройка Web App
