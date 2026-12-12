@@ -939,6 +939,47 @@ class ChainService:
         return {"verified": False, "error": f"Unsupported chain: {chain}"}
 
     @staticmethod
+    async def verify_tx_multi(chain: str, tx_hash: str, expected_dests):
+        """Verify a tx against several candidate addresses concurrently.
+
+        /payments/confirm used to loop over the deposit pool and await verify_tx
+        for each address in turn: N sequential explorer requests (each opening
+        its own TLS connection) for one user action. On a slow explorer that is
+        N timeouts back to back.
+
+        These are independent read-only look-ups, so they run concurrently and
+        the first success wins. `gather` without return_exceptions would surface
+        a single network error as a 500, so failures are collected instead: if
+        nothing verifies we return the most informative error.
+
+        Note: the transaction payload is still fetched once per address. A full
+        fix would split "fetch transfer" from "match destination"; that is a
+        larger refactor and this keeps behaviour identical while removing the
+        serial latency.
+        """
+        import asyncio
+
+        chain = (chain or "").upper()
+        dests = [d for d in (expected_dests or []) if d]
+        if not dests:
+            return {"verified": False, "error": "No candidate destinations"}
+
+        results = await asyncio.gather(
+            *(ChainService.verify_tx(chain, tx_hash, d) for d in dests),
+            return_exceptions=True,
+        )
+        first_error = None
+        for dest, result in zip(dests, results):
+            if isinstance(result, BaseException):
+                first_error = first_error or result
+                continue
+            if result.get("verified"):
+                # Callers need the matching address for the slot-ownership check.
+                return {**result, "destination": dest}
+        if first_error is not None and all(isinstance(r, BaseException) for r in results):
+            return {"verified": False, "error": f"Explorer unreachable: {first_error}"}
+        return {"verified": False, "error": "No matching transfer to any active deposit address"}
+
     @staticmethod
     async def _tron_memo(client, tx_hash: str):
         """Decode the TRON transaction memo (raw_data.data), if any.

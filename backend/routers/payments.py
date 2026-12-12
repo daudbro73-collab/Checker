@@ -209,16 +209,12 @@ async def confirm_payment(
     if legacy:
         active_map.setdefault(legacy, None)
 
-    verification = None
-    matched_dest = None
-    for dest in active_map:
-        v = await ChainService.verify_tx(chain, tx_hash, dest)
-        if v.get("verified"):
-            verification = v
-            matched_dest = dest
-            break
-
-    if not verification:
+    # Concurrent, not sequential: a confirm used to cost one explorer round-trip
+    # per pool address, in series.
+    matched = await ChainService.verify_tx_multi(chain, tx_hash, list(active_map.keys()))
+    verification = matched if matched.get("verified") else None
+    matched_dest = matched.get("destination")
+    if verification is None:
         raise HTTPException(status_code=400, detail="Verification failed: payment not to an active deposit address")
 
     # Security: Anti-Frontrunning slot ownership check

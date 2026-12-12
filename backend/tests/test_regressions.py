@@ -980,3 +980,50 @@ def test_create_payment_returns_instructions_and_claim_code():
     assert body["instructions"].get("address") == "TDEPOSITTEST"
     assert body.get("claim_code")
     assert body["claim_code"].startswith("AML")
+
+
+def test_verify_tx_multi_checks_addresses_concurrently():
+    """A confirm must not serialise one explorer round-trip per pool address."""
+    import asyncio
+    import time
+    from unittest.mock import patch
+
+    from services.chain import ChainService
+
+    async def slow_verify(chain, tx_hash, dest):
+        await asyncio.sleep(0.1)
+        if dest == "TDEP3":
+            return {"verified": True, "amount": 10.0}
+        return {"verified": False, "error": "no match"}
+
+    async def run():
+        with patch.object(ChainService, "verify_tx", slow_verify):
+            started = time.perf_counter()
+            result = await ChainService.verify_tx_multi("TRON", "tx", ["TDEP1", "TDEP2", "TDEP3", "TDEP4", "TDEP5"])
+            return result, time.perf_counter() - started
+
+    result, elapsed = asyncio.run(run())
+    assert result["verified"] is True
+    assert result["destination"] == "TDEP3", "caller needs the matching address"
+    # Sequential would be 0.5s; concurrent is ~0.1s. Allow generous slack.
+    assert elapsed < 0.35, f"look-ups were serialised ({elapsed:.2f}s)"
+
+
+def test_verify_tx_multi_survives_explorer_errors():
+    import asyncio
+    from unittest.mock import patch
+
+    from services.chain import ChainService
+
+    async def flaky(chain, tx_hash, dest):
+        if dest == "BAD":
+            raise RuntimeError("explorer 502")
+        return {"verified": False, "error": "no match"}
+
+    async def run():
+        with patch.object(ChainService, "verify_tx", flaky):
+            return await ChainService.verify_tx_multi("TRON", "tx", ["BAD", "TDEP1"])
+
+    result = asyncio.run(run())
+    assert result["verified"] is False
+    assert "No matching transfer" in result["error"]
