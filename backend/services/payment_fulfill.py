@@ -1,6 +1,8 @@
 """Shared payment verification + screening + balance credit."""
 from __future__ import annotations
 
+from typing import Optional
+
 from sqlalchemy.orm import Session
 
 from config import get_settings
@@ -189,6 +191,7 @@ def resolve_pending_review(
     payment: Payment,
     approve: bool,
     admin_note: str = "",
+    admin_id: Optional[int] = None,
 ) -> dict:
     """
     Manual decision for a payment that screening parked in `pending_review`.
@@ -237,6 +240,10 @@ def resolve_pending_review(
 
         detail = payment.screening_detail or ""
         payment.screening_detail = (detail + "\n" + note).strip()[:4000]
+        # Durable audit trail: who decided, when, and the verbatim rationale.
+        payment.reviewed_by = admin_id
+        payment.reviewed_at = utcnow()
+        payment.review_note = (admin_note or "")[:2000] or ("approved" if approve else "rejected")
         db.add(payment)
         db.commit()
     else:

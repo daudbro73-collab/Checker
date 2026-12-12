@@ -496,3 +496,141 @@ def test_csp_allows_every_third_party_host_the_templates_use():
     _, policy = main._csp_header_and_policy()
     missing = sorted(h for h in hosts if h not in policy)
     assert not missing, f"templates load from hosts missing in the CSP: {missing}"
+
+
+def _make_admin_and_user():
+    """Fresh admin+user per test (email/username are UNIQUE across the session DB)."""
+    import uuid
+
+    from database import SessionLocal, User
+
+    tag = uuid.uuid4().hex[:10]
+    db = SessionLocal()
+    admin = User(
+        username=f"audit_admin_{tag}", email=f"audit_admin_{tag}@example.io",
+        hashed_password="x", is_admin=True,
+    )
+    user = User(
+        username=f"audit_user_{tag}", email=f"audit_user_{tag}@example.io",
+        hashed_password="x", balance=0.0,
+    )
+    db.add_all([admin, user])
+    db.commit()
+    ids = (admin.id, user.id)
+    db.close()
+    return ids
+
+
+def _auth(uid: int):
+    from services.auth import create_access_token
+
+    return {"Authorization": f"Bearer {create_access_token({'sub': str(uid)})}"}
+
+
+def test_payment_review_persists_who_decided_and_why():
+    """A manual credit is irreversible: the reviewer must survive in the DB.
+
+    Before this, `reviewed_by` was echoed to the client and lost, so an audit
+    months later could not answer "who approved this payment".
+    """
+    from fastapi.testclient import TestClient
+
+    import main
+    from database import Payment, SessionLocal
+
+    admin_id, user_id = _make_admin_and_user()
+    db = SessionLocal()
+    payment = Payment(
+        user_id=user_id, amount=100.0, product="pack_10",
+        status="pending_review", currency="USDT",
+    )
+    db.add(payment)
+    db.commit()
+    payment_id = payment.id
+    db.close()
+
+    client = TestClient(main.app)
+    resp = client.post(
+        f"/admin/payments/{payment_id}/review",
+        json={"approve": True, "note": "AML reviewed manually, tx confirmed"},
+        headers=_auth(admin_id),
+    )
+    assert resp.status_code == 200
+    assert resp.json()["credits_added"] == 10
+
+    db = SessionLocal()
+    payment = db.get(Payment, payment_id)
+    assert payment.reviewed_by == admin_id
+    assert payment.reviewed_at is not None
+    assert payment.review_note == "AML reviewed manually, tx confirmed"
+    db.close()
+
+    # ...and it must be readable back, not just stored.
+    listed = client.get("/admin/payments/pending?status=completed", headers=_auth(admin_id))
+    item = next(p for p in listed.json()["payments"] if p["id"] == payment_id)
+    assert item["reviewed_by"] == admin_id
+    assert item["reviewed_at"] is not None and item["reviewed_at"].endswith("+00:00")
+    assert item["review_note"] == "AML reviewed manually, tx confirmed"
+
+
+def test_payment_review_defaults_note_when_admin_gives_none():
+    from fastapi.testclient import TestClient
+
+    import main
+    from database import Payment, SessionLocal
+
+    admin_id, user_id = _make_admin_and_user()
+    db = SessionLocal()
+    payment = Payment(user_id=user_id, amount=5.0, product="balance", status="pending_review")
+    db.add(payment)
+    db.commit()
+    payment_id = payment.id
+    db.close()
+
+    resp = TestClient(main.app).post(
+        f"/admin/payments/{payment_id}/review", json={"approve": False}, headers=_auth(admin_id)
+    )
+    assert resp.status_code == 200
+
+    db = SessionLocal()
+    payment = db.get(Payment, payment_id)
+    assert payment.status == "rejected"
+    assert payment.reviewed_by == admin_id
+    assert payment.review_note == "rejected"
+    db.close()
+
+
+def test_dispute_resolution_records_reviewer_and_note():
+    """Disputes used to change only `status` — no reviewer, no reason, no time."""
+    from fastapi.testclient import TestClient
+
+    import main
+    from database import Dispute, SessionLocal
+
+    admin_id, user_id = _make_admin_and_user()
+    db = SessionLocal()
+    dispute = Dispute(user_id=user_id, address="TXYZ", chain="tron", message="wrong score", status="open")
+    db.add(dispute)
+    db.commit()
+    dispute_id = dispute.id
+    db.close()
+
+    client = TestClient(main.app)
+    resp = client.patch(
+        f"/admin/disputes/{dispute_id}",
+        json={"status": "resolved", "note": "score corrected, user notified"},
+        headers=_auth(admin_id),
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "resolved"
+    assert body["resolved_by"] == admin_id
+    assert body["resolution_note"] == "score corrected, user notified"
+    assert body["resolved_at"] is not None
+
+    db = SessionLocal()
+    dispute = db.get(Dispute, dispute_id)
+    assert dispute.resolved_by == admin_id
+    assert dispute.resolved_at is not None
+    assert dispute.resolution_note == "score corrected, user notified"
+    db.close()

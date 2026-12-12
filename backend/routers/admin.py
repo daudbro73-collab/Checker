@@ -8,9 +8,11 @@ Without these, two real-money flows had no exit path:
 
 All endpoints require an authenticated `is_admin` user.
 """
+import logging
 from datetime import datetime
 from typing import Optional
-from time_utils import utcnow
+
+from time_utils import iso_utc, utcnow
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -26,6 +28,7 @@ from services.redis_client import get_redis
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 settings = get_settings()
+logger = logging.getLogger("admin")
 
 
 def require_admin(current_user: User = Depends(get_current_user)) -> User:
@@ -41,6 +44,7 @@ class ReviewDecision(BaseModel):
 
 class DisputeStatusUpdate(BaseModel):
     status: str  # open | reviewing | resolved
+    note: Optional[str] = None  # why it was resolved; stored in the audit trail
 
 
 # ── Overview ────────────────────────────────────────────────────────────────
@@ -99,11 +103,15 @@ def worker_health(
 def list_pending_payments(
     current_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
+    # Defaults to the review queue, but an audit trail is only useful if it can
+    # be read back: pass status=completed|rejected to see decided payments with
+    # who decided them, when and why.
+    status: Optional[str] = Query("pending_review", pattern="^(pending_review|completed|rejected|pending)$"),
     limit: int = Query(50, ge=1, le=200),
 ):
     rows = (
         db.query(Payment)
-        .filter(Payment.status == "pending_review")
+        .filter(Payment.status == status)
         .order_by(Payment.created_at.asc())
         .limit(limit)
         .all()
@@ -121,7 +129,10 @@ def list_pending_payments(
                 "sender_address": p.sender_address,
                 "screening_status": p.screening_status,
                 "screening_detail": (p.screening_detail or "")[:2000],
-                "created_at": p.created_at.isoformat() if p.created_at else None,
+                "reviewed_by": p.reviewed_by,
+                "reviewed_at": iso_utc(p.reviewed_at),
+                "review_note": p.review_note,
+                "created_at": iso_utc(p.created_at),
             }
             for p in rows
         ],
@@ -148,11 +159,20 @@ async def review_payment(
         )
     try:
         result = resolve_pending_review(
-            db, payment=payment, approve=body.approve, admin_note=body.note[:500]
+            db,
+            payment=payment,
+            approve=body.approve,
+            admin_note=body.note[:500],
+            admin_id=current_user.id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     result["reviewed_by"] = current_user.id
+    logger.warning(
+        "admin payment decision payment_id=%s approve=%s admin_id=%s user_id=%s amount=%s credits=%s",
+        payment.id, body.approve, current_user.id, payment.user_id,
+        payment.amount, result.get("credits_added"),
+    )
     return result
 
 
@@ -180,7 +200,10 @@ def list_disputes(
                 "chain": d.chain,
                 "message": d.message,
                 "status": d.status,
-                "created_at": d.created_at.isoformat() if d.created_at else None,
+                "resolved_by": d.resolved_by,
+                "resolved_at": iso_utc(d.resolved_at),
+                "resolution_note": d.resolution_note,
+                "created_at": iso_utc(d.created_at),
             }
             for d in rows
         ],
@@ -200,9 +223,24 @@ def update_dispute_status(
     if body.status not in ("open", "reviewing", "resolved"):
         raise HTTPException(status_code=400, detail="Invalid status")
     d.status = body.status
+    if body.status == "resolved":
+        d.resolved_by = current_user.id
+        d.resolved_at = utcnow()
+    if body.note:
+        d.resolution_note = body.note[:2000]
     db.add(d)
     db.commit()
-    return {"id": d.id, "status": d.status}
+    logger.warning(
+        "admin dispute update dispute_id=%s status=%s admin_id=%s",
+        d.id, d.status, current_user.id,
+    )
+    return {
+        "id": d.id,
+        "status": d.status,
+        "resolved_by": d.resolved_by,
+        "resolved_at": iso_utc(d.resolved_at),
+        "resolution_note": d.resolution_note,
+    }
 
 
 # ── Users ───────────────────────────────────────────────────────────────────

@@ -52,7 +52,7 @@ class User(Base):
     subscription_checks_left = Column(Integer, default=0)
     free_check_used = Column(Boolean, default=False)
 
-    payments = relationship("Payment", back_populates="user")
+    payments = relationship("Payment", back_populates="user", foreign_keys="Payment.user_id")
     checks = relationship("CheckHistory", back_populates="user")
     referrals = relationship("User", backref=backref("referrer", remote_side=[id]))
     api_keys = relationship("ApiKey", back_populates="user")
@@ -73,9 +73,17 @@ class Payment(Base):
     sender_address = Column(String, nullable=True)
     screening_status = Column(String, nullable=True)  # pass | review | reject | pending
     screening_detail = Column(Text, nullable=True)
+    # Manual-review audit trail: a financial decision must be attributable.
+    # Before this, the reviewing admin was only echoed in the HTTP response and
+    # lost, so "who approved this $500 payment, when, and why" was unanswerable.
+    reviewed_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    review_note = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utcnow)
 
-    user = relationship("User", back_populates="payments")
+    # foreign_keys is required: reviewed_by is a second FK to users, so SQLAlchemy
+    # cannot otherwise tell which one identifies the payment's owner.
+    user = relationship("User", back_populates="payments", foreign_keys=[user_id])
     deposit_address = relationship("DepositAddress", back_populates="payments")
 
 
@@ -191,6 +199,9 @@ class Dispute(Base):
     chain = Column(String)
     message = Column(Text)
     status = Column(String, default="open")  # open, reviewing, resolved
+    resolved_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    resolved_at = Column(DateTime, nullable=True)
+    resolution_note = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utcnow)
 
 
