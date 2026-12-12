@@ -52,8 +52,29 @@ jobs:
       - name: Import app
         run: python -c "import main; print('routes:', len(main.app.routes))"
 
+      # Regression guard: importing the app must NOT create schema. Otherwise the
+      # next step (alembic) fails with "table users already exists" — this exact
+      # import-then-migrate order broke CI before.
+      - name: Import must not create schema
+        run: |
+          rm -f _guard.db
+          DATABASE_URL=sqlite:///./_guard.db python -c "import main"
+          DATABASE_URL=sqlite:///./_guard.db python - <<'PY'
+          import os, sqlite3, sys
+          if not os.path.exists("_guard.db"):
+              print("no db file created by import: ok")
+              sys.exit(0)
+          tables = [r[0] for r in sqlite3.connect("_guard.db").execute(
+              "select name from sqlite_master where type='table'")]
+          if tables:
+              print(f"FAIL: import created tables {tables}")
+              sys.exit(1)
+          print("import created no tables: ok")
+          PY
+
       - name: Apply migrations
         run: |
+          rm -f _ci.db
           alembic upgrade head
           alembic heads
 

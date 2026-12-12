@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from config import get_settings
-from database import CheckHistory, ListSnapshot, User, init_db
+from database import CheckHistory, ListSnapshot, User
 from dependencies import get_api_user, get_current_user, get_optional_user, get_db
 from routers import auth
 from routers import payments
@@ -82,7 +82,15 @@ async def _security_headers(request: Request, call_next):
     return response
 
 
-init_db()
+# Schema ownership: Alembic.
+#
+# `init_db()` (create_all) used to run on import, which made the schema depend on
+# import order and broke `alembic upgrade head` whenever the app had been imported
+# first ("table users already exists"). Migrations are now the single source of
+# truth in every environment:
+#   * production / docker-compose: `alembic upgrade head` before uvicorn
+#   * local dev / tests:           `alembic upgrade head` (or rely on tests/fixtures)
+# `database.init_db()` remains available for ad-hoc scripts and legacy paths.
 
 
 @app.on_event("startup")
