@@ -80,13 +80,14 @@ The whole thing is exposed as a **REST API** and embedded as a **Telegram Mini A
 ## Key Features
 
 - **Multi-hop graph expansion** — traces funds up to N hops deep, identifies indirect exposure to sanctioned entities
-- **Rotating USDT deposit pool** — each user gets a unique deposit address, auto-screened against OFAC before crediting
+- **Rotating USDT deposit pool** — users are assigned pool addresses in rotation, auto-screened against OFAC before crediting
+- **Deposit claim codes** — each user has a personal code (e.g. `AML7K2QX9`) that must be written in the transfer memo/comment. This is what makes a deposit attributable: without it, any user holding a public tx hash could claim someone else's transfer. Transfers sent without the code are refused automatically and must be credited manually by an admin (the audit trail records who did it)
 - **Telegram Stars payments** — one-click credit purchases inside Telegram with idempotency guarantees
 - **Background monitoring workers** — async Celery-style workers track flagged wallets continuously
 - **Alembic migrations** — full schema versioning, zero-downtime upgrades
 - **Rate limiting** — SlowAPI per real client IP (trusted-proxy aware: Cloudflare / Nginx via `TRUSTED_PROXIES`); auth, payments, checks and public verify endpoints are all limited
 - **Tamper-evident PDF reports** — every report embeds a unique, non-guessable `report_id` and a SHA-256 content hash, verifiable at `/api/v1/verify/{id}` (hash integrity, not a PKI signature)
-- **pytest test suite** — 13 modules / 88 tests covering payments, auth, graph, billing and regression guards for fixed production bugs
+- **pytest test suite** — 17 modules / 114 tests covering payments, auth, graph, billing and regression guards for fixed production bugs
 
 ---
 
@@ -101,7 +102,7 @@ The whole thing is exposed as a **REST API** and embedded as a **Telegram Mini A
 | Auth | JWT + HMAC (Telegram initData) | Dual auth: web + Telegram |
 | PDF | ReportLab 4 | Full control over layout, fonts, charts |
 | Graph UI | Cytoscape.js | Interactive transaction graph in browser |
-| Payments | Telegram Stars + USDT (multi-chain) | No card required for users |
+| Payments | Telegram Stars + USDT (multi-chain, memo claim code) | No card required for users |
 | Deploy | Docker Compose + Cloudflare Tunnel | Zero-port-exposure production setup |
 | Migrations | Alembic | Versioned, reversible schema changes |
 | Tests | pytest + pytest-asyncio | Async-native test runner |
