@@ -1091,3 +1091,38 @@ def asyncio_run(coro):
     import asyncio
 
     return asyncio.run(coro)
+
+
+def test_strict_csp_applies_where_pages_have_no_inline_code():
+    """Pages cleaned of inline JS get a policy that actually blocks injection.
+
+    'unsafe-inline' in script-src makes a CSP nearly decorative, but index/webapp
+    still rely on it (91 inline handlers). Rather than pretend, the clean pages
+    are listed explicitly and get a strict policy — and if someone adds inline
+    code to one of them, the browser will block it and report, instead of it
+    silently working.
+    """
+    from fastapi.testclient import TestClient
+
+    import main
+
+    client = TestClient(main.app)
+
+    def policy(path):
+        return client.get(path).headers.get("Content-Security-Policy-Report-Only", "")
+
+    strict = policy("/health")
+    assert strict, "strict path must carry a CSP"
+    script_directive = next(d for d in strict.split(";") if d.strip().startswith("script-src"))
+    assert "'unsafe-inline'" not in script_directive, strict
+    assert "object-src 'none'" in strict
+
+    loose = policy("/")
+    assert "unsafe-inline" in loose, "the landing page still needs inline handlers"
+
+    # The verification page must be strict-clean: no inline script, no handlers.
+    from pathlib import Path
+
+    verify_html = (Path(__file__).resolve().parents[1] / "templates" / "verify.html").read_text(encoding="utf-8")
+    assert "<script>" not in verify_html, "inline script reintroduced into verify.html"
+    assert " onclick=" not in verify_html, "inline handler reintroduced into verify.html"
