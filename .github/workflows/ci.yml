@@ -189,30 +189,16 @@ jobs:
           print(f"all {len(required)} runtime files present")
           PY
 
-      # The restore test dumps the database and restores it into a scratch one.
-      # pg_dump cannot read a server newer than itself, so an older client would
-      # make the test skip instead of verifying anything. Install a matching
-      # client; if that is not possible the test still reports a visible skip
-      # rather than failing the build for a packaging reason.
-      # The restore test dumps the database and restores it into a scratch one.
-      # The client major must match the server major in both directions: an
-      # older client cannot dump a newer server, and a newer one writes settings
-      # the older server rejects (pg_dump 17 emits SET transaction_timeout,
-      # unknown to PostgreSQL 16). The runner's default client is not pinned to
-      # the service image, so install the matching one and point the script at
-      # it explicitly.
-      - name: Install matching pg_dump for the restore test
+      # The restore test uses whatever pg_dump/pg_restore the runner has. An
+      # older client than the postgres:16 service cannot dump it (the test
+      # skips, and the guard below fails the job); a newer one works, because
+      # the test tolerates the forward-compatibility settings such a client
+      # writes. No package installation, so the job does not depend on apt.
+      - name: PostgreSQL client tools
         if: matrix.db == 'postgres'
         run: |
-          need=16
-          have=$(pg_dump --version 2>/dev/null | awk '{print $3}' | cut -d. -f1)
-          if [ "$have" != "$need" ]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq postgresql-client-$need
-            echo "PG_DUMP_BIN=/usr/lib/postgresql/$need/bin/pg_dump" >> "$GITHUB_ENV"
-            echo "PG_RESTORE_BIN=/usr/lib/postgresql/$need/bin/pg_restore" >> "$GITHUB_ENV"
-          fi
-          "${PG_DUMP_BIN:-pg_dump}" --version
+          pg_dump --version || echo "::warning::pg_dump missing"
+          pg_restore --version || echo "::warning::pg_restore missing"
 
       # tee so a failure can be turned into annotations below. The job log
       # itself is an opaque zip; annotations are readable through the API and

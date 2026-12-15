@@ -76,6 +76,21 @@ def _pg_tool(name: str) -> str | None:
     return locate(name)
 
 
+def _tolerable_restore_error(stderr: str) -> bool:
+    """True when the only restore errors are forward-compatibility settings.
+
+    A newer pg_dump writes settings the older server does not know — 17 emits
+    `SET transaction_timeout = 0`, which PostgreSQL 16 rejects. pg_restore
+    still applies every row, so this class of error is noise; anything else is
+    a real failure. The row-by-row comparisons after the restore are what
+    actually decide whether the data arrived.
+    """
+    errors = [ln for ln in stderr.splitlines() if " error: " in ln or "ERROR:" in ln]
+    return bool(errors) and all(
+        "unrecognized configuration parameter" in ln for ln in errors
+    )
+
+
 _VERSION_RE = re.compile(r"(\d+)(?:\.(\d+))?")
 
 
@@ -102,6 +117,25 @@ def _server_version(url) -> tuple[int, int]:
     finally:
         engine.dispose()
     return _version_tuple(raw)
+
+
+def test_forward_compatibility_errors_are_distinguished_from_real_ones():
+    """The exact stderr CI produced with pg_dump 17 against PostgreSQL 16."""
+    forward = (
+        'pg_restore: error: could not execute query: ERROR:  unrecognized '
+        'configuration parameter "transaction_timeout"\n'
+        'Command was: SET transaction_timeout = 0;\n'
+        'pg_restore: warning: errors ignored on restore: 1\n'
+    )
+    assert _tolerable_restore_error(forward)
+
+    real = "pg_restore: error: could not execute query: ERROR:  relation \"users\" does not exist"
+    assert not _tolerable_restore_error(real)
+
+    mixed = forward + real
+    assert not _tolerable_restore_error(mixed), "one real error must fail the restore"
+
+    assert not _tolerable_restore_error("pg_restore: error: connection refused")
 
 
 def test_version_parser_handles_packaged_server_versions():
@@ -135,13 +169,10 @@ def test_postgres_backup_restores_every_row(tmp_path):
     server = _server_version(_db_url())
     client_raw = subprocess.run([pg_dump, "--version"], capture_output=True, text=True).stdout
     client = _version_tuple(client_raw)
-    if client[0] != server[0]:
-        # Older: pg_dump refuses a newer server. Newer: it writes settings the
-        # server does not know (pg_dump 17 emits SET transaction_timeout, which
-        # PostgreSQL 16 rejects), so the restore fails for a packaging reason.
-        # CI pins PG_DUMP_BIN to a client matching the service, and asserts this
-        # test did not skip there.
-        pytest.skip(f"pg_dump {client[0]} does not match server {server[0]}")
+    if client[0] < server[0]:
+        # Only this direction is fatal at dump time: pg_dump refuses to read a
+        # server newer than itself. A newer client is handled below.
+        pytest.skip(f"pg_dump {client[0]} is older than server {server[0]}")
 
     from scripts.backup_db import backup
 
@@ -166,7 +197,9 @@ def test_postgres_backup_restores_every_row(tmp_path):
             [pg_restore, "--dbname", dsn, "--no-owner", "--no-privileges", str(dump)],
             capture_output=True, text=True,
         )
-        assert restore.returncode == 0, restore.stderr[:800]
+        if restore.returncode != 0:
+            assert _tolerable_restore_error(restore.stderr), \
+                f"restore failed: {restore.stderr[:800]}"
 
         source_engine, restored_engine = create_engine(_db_url()), create_engine(scratch_url)
         try:
