@@ -194,17 +194,25 @@ jobs:
       # make the test skip instead of verifying anything. Install a matching
       # client; if that is not possible the test still reports a visible skip
       # rather than failing the build for a packaging reason.
-      - name: Ensure pg_dump matches the server (restore test)
+      # The restore test dumps the database and restores it into a scratch one.
+      # The client major must match the server major in both directions: an
+      # older client cannot dump a newer server, and a newer one writes settings
+      # the older server rejects (pg_dump 17 emits SET transaction_timeout,
+      # unknown to PostgreSQL 16). The runner's default client is not pinned to
+      # the service image, so install the matching one and point the script at
+      # it explicitly.
+      - name: Install matching pg_dump for the restore test
         if: matrix.db == 'postgres'
         run: |
           need=16
           have=$(pg_dump --version 2>/dev/null | awk '{print $3}' | cut -d. -f1)
-          if [ -z "$have" ] || [ "$have" -lt "$need" ]; then
-            sudo apt-get update -qq || true
-            sudo apt-get install -y -qq postgresql-client-$need \
-              || echo "::warning::postgresql-client-$need unavailable; restore test will skip"
+          if [ "$have" != "$need" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql-client-$need
+            echo "PG_DUMP_BIN=/usr/lib/postgresql/$need/bin/pg_dump" >> "$GITHUB_ENV"
+            echo "PG_RESTORE_BIN=/usr/lib/postgresql/$need/bin/pg_restore" >> "$GITHUB_ENV"
           fi
-          pg_dump --version || true
+          "${PG_DUMP_BIN:-pg_dump}" --version
 
       # tee so a failure can be turned into annotations below. The job log
       # itself is an opaque zip; annotations are readable through the API and
@@ -213,6 +221,18 @@ jobs:
         run: |
           set -o pipefail
           pytest tests/ -q --no-header -rs 2>&1 | tee pytest.log
+
+      # A skipped restore test means backups are unverified, which is the whole
+      # point of this job leg. Fail rather than pass quietly.
+      - name: Restore test must not be skipped
+        if: matrix.db == 'postgres'
+        run: |
+          if grep -qE "^SKIPPED.*tests/test_backup\.py" pytest.log; then
+            echo "::error title=unverified backups::the PostgreSQL restore test was skipped"
+            grep -E "^SKIPPED.*tests/test_backup" pytest.log
+            exit 1
+          fi
+          echo "restore test ran"
 
       - name: Surface test failures
         if: failure()

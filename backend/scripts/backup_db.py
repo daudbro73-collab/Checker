@@ -54,11 +54,27 @@ def _database_url() -> str:
 
 
 def _pg_tool(name: str) -> str | None:
-    """Locate pg_dump/pg_restore: explicit env var first, then PATH."""
+    """Locate pg_dump/pg_restore.
+
+    Order: an explicit PG_DUMP_BIN/PG_RESTORE_BIN, then PATH, then the
+    version-suffixed installs under /usr/lib/postgresql/*/bin.
+
+    Set the env var when the client major differs from the server major. A
+    newer client is not automatically fine: pg_dump 17 writes
+    `SET transaction_timeout = 0`, a parameter that does not exist before
+    PostgreSQL 17, so the archive restores cleanly into nothing but a 17+
+    server. Matching the majors is the simplest rule that always holds.
+    """
     override = os.getenv(f"{name.upper()}_BIN")
     if override:
         return override if Path(override).exists() else None
-    return shutil.which(name)
+
+    found = shutil.which(name)
+    if found:
+        return found
+
+    candidates = sorted(Path("/usr/lib/postgresql").glob(f"*/bin/{name}"))
+    return str(candidates[-1]) if candidates else None
 
 
 def _pg_client_version(binary: str) -> str | None:

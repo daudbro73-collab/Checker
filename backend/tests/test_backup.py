@@ -135,8 +135,13 @@ def test_postgres_backup_restores_every_row(tmp_path):
     server = _server_version(_db_url())
     client_raw = subprocess.run([pg_dump, "--version"], capture_output=True, text=True).stdout
     client = _version_tuple(client_raw)
-    if client < server:
-        pytest.skip(f"pg_dump {client[0]} is older than server {server[0]}")
+    if client[0] != server[0]:
+        # Older: pg_dump refuses a newer server. Newer: it writes settings the
+        # server does not know (pg_dump 17 emits SET transaction_timeout, which
+        # PostgreSQL 16 rejects), so the restore fails for a packaging reason.
+        # CI pins PG_DUMP_BIN to a client matching the service, and asserts this
+        # test did not skip there.
+        pytest.skip(f"pg_dump {client[0]} does not match server {server[0]}")
 
     from scripts.backup_db import backup
 
