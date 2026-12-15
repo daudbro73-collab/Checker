@@ -218,12 +218,12 @@ jobs:
         if: failure()
         run: |
           if [ -f pytest.log ]; then
-            grep -E "^(FAILED|ERROR) " pytest.log | head -30 | while IFS= read -r line; do
+            grep -E "^(FAILED|ERROR) |^E  |^>  " pytest.log | head -40 | while IFS= read -r line; do
               echo "::error title=pytest::$line"
             done
-            echo "--- last 40 lines ---"
-            tail -40 pytest.log | while IFS= read -r line; do
-              echo "::error title=pytest output::$line"
+            echo "--- skipped/errors summary ---"
+            grep -E "SKIPPED|ERROR at setup|error" pytest.log | head -15 | while IFS= read -r line; do
+              echo "::error title=pytest summary::$line"
             done
           fi
 
