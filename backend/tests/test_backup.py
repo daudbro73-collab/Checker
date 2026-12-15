@@ -6,6 +6,7 @@ real script and restore it into a scratch database, then compare the data.
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -75,14 +76,44 @@ def _pg_tool(name: str) -> str | None:
     return locate(name)
 
 
-def _server_major(url) -> tuple[int, ...]:
+_VERSION_RE = re.compile(r"(\d+)(?:\.(\d+))?")
+
+
+def _version_tuple(raw) -> tuple[int, int]:
+    """Leading (major, minor) of a version string.
+
+    PostgreSQL reports `SHOW server_version` as bare "16.2" when built from
+    source, but the Debian-packaged builds used by the official Docker image
+    report "16.11 (Debian 16.11-1.pgdg120+1)". Splitting on "." and applying
+    int() to the second part raises ValueError there, which is how this test
+    passed locally and failed in CI.
+    """
+    match = _VERSION_RE.search(str(raw))
+    if not match:
+        return (0, 0)
+    return (int(match.group(1)), int(match.group(2) or 0))
+
+
+def _server_version(url) -> tuple[int, int]:
     engine = create_engine(url)
     try:
         with engine.connect() as conn:
             raw = conn.execute(text("SHOW server_version")).scalar()
     finally:
         engine.dispose()
-    return tuple(int(p) for p in str(raw).split(".")[:2])
+    return _version_tuple(raw)
+
+
+def test_version_parser_handles_packaged_server_versions():
+    """The Docker image is a Debian build: "16.11 (Debian 16.11-1.pgdg120+1)".
+
+    Parsing that with split(".") + int() raised ValueError, so the restore
+    test errored in CI while passing against a source build locally.
+    """
+    assert _version_tuple("16.2") == (16, 2)
+    assert _version_tuple("16.11 (Debian 16.11-1.pgdg120+1)") == (16, 11)
+    assert _version_tuple("pg_dump (PostgreSQL) 17.0") == (17, 0)
+    assert _version_tuple("unknown") == (0, 0)
 
 
 @pytest.mark.skipif(
@@ -101,9 +132,9 @@ def test_postgres_backup_restores_every_row(tmp_path):
         pytest.skip("postgresql client tools not installed")
 
     url = make_url(_db_url())
-    server = _server_major(_db_url())
-    client_raw = subprocess.run([pg_dump, "--version"], capture_output=True, text=True).stdout.split()
-    client = tuple(int(p) for p in client_raw[-1].split(".")[:2])
+    server = _server_version(_db_url())
+    client_raw = subprocess.run([pg_dump, "--version"], capture_output=True, text=True).stdout
+    client = _version_tuple(client_raw)
     if client < server:
         pytest.skip(f"pg_dump {client[0]} is older than server {server[0]}")
 
