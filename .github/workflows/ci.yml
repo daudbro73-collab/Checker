@@ -206,8 +206,26 @@ jobs:
           fi
           pg_dump --version || true
 
+      # tee so a failure can be turned into annotations below. The job log
+      # itself is an opaque zip; annotations are readable through the API and
+      # in the PR, which is how a red run gets diagnosed without re-running it.
       - name: Run tests
-        run: pytest tests/ -q --no-header -rs
+        run: |
+          set -o pipefail
+          pytest tests/ -q --no-header -rs 2>&1 | tee pytest.log
+
+      - name: Surface test failures
+        if: failure()
+        run: |
+          if [ -f pytest.log ]; then
+            grep -E "^(FAILED|ERROR) " pytest.log | head -30 | while IFS= read -r line; do
+              echo "::error title=pytest::$line"
+            done
+            echo "--- last 40 lines ---"
+            tail -40 pytest.log | while IFS= read -r line; do
+              echo "::error title=pytest output::$line"
+            done
+          fi
 
       # The suite must be repeatable on the same database. It used to fail on the
       # second run ("duplicate key value violates unique constraint ix_users_email")
