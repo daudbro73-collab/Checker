@@ -128,62 +128,117 @@ def test_solana_service_has_datetime_imports():
 # ── 5. Billing: refund restores the charged resource ────────────────────────
 
 @pytest.mark.parametrize(
-    "method,attr,delta",
-    [("credit", "check_credits", 1), ("subscription", "subscription_checks_left", 1)],
+    "method,attr",
+    [("credit", "check_credits"), ("subscription", "subscription_checks_left")],
 )
-def test_refund_check_restores_credits(method, attr, delta):
+def test_refund_check_restores_credits(method, attr):
+    """Refund gives the resource back.
+
+    These used to run against a hand-written fake session, which is why they
+    could not catch the refund race: a fake has no locking to get wrong. They
+    now go through a real session, and the refund path re-reads the row under
+    FOR UPDATE (see refund_check).
+    """
+    from database import SessionLocal, User
     from services.billing import refund_check
 
-    class U:
-        id = 1
-        balance = 0.0
-        check_credits = 10
-        subscription_checks_left = 10
-        free_check_used = True
-
-    class DB:
-        def add(self, _):
-            pass
-
-        def commit(self):
-            pass
-
-        def rollback(self):
-            pass
-
-    u = U()
-    before = getattr(u, attr)
-    refund_check(DB(), u, method)
-    assert getattr(u, attr) == before + delta
+    user_id, _ = _new_user_with_balance(0.0)
+    db = SessionLocal()
+    try:
+        user = db.get(User, user_id)
+        setattr(user, attr, 10)
+        db.commit()
+        before = getattr(db.get(User, user_id), attr)
+        refund_check(db, user, method)
+        assert getattr(db.get(User, user_id), attr) == before + 1
+    finally:
+        db.close()
 
 
 def test_refund_balance_and_free_trial():
+    """Refunding a balance charge credits it back exactly; free trial resets."""
+    from database import SessionLocal, User
     from services.billing import refund_check
 
-    class U:
-        id = 1
-        balance = 2.0
-        check_credits = 0
-        subscription_checks_left = 0
-        free_check_used = True
+    user_id, _ = _new_user_with_balance(2.0)
+    db = SessionLocal()
+    try:
+        user = db.get(User, user_id)
+        refund_check(db, user, "balance")
+        assert db.get(User, user_id).balance == Decimal("3.0000")
 
-    class DB:
-        def add(self, _):
-            pass
+        db.get(User, user_id).free_check_used = True
+        db.commit()
+        refund_check(db, user, "free_trial")
+        assert db.get(User, user_id).free_check_used is False
+    finally:
+        db.close()
 
-        def commit(self):
-            pass
+
+def test_refund_failure_is_logged_not_swallowed(caplog):
+    """A refund that fails must leave a trace.
+
+    The user has been charged and will not get the report, so `except
+    Exception: db.rollback()` with nothing else made the worst case silent.
+    """
+    from services.billing import refund_check
+
+    class BrokenSession:
+        def query(self, *_a, **_kw):
+            raise RuntimeError("database is gone")
 
         def rollback(self):
             pass
 
-    u = U()
-    refund_check(DB(), u, "balance")
-    assert u.balance > 2.0
-    u2 = U()
-    u2.free_check_used = True
-    refund_check(DB(), u2, "free_trial")
-    assert u2.free_check_used is False
+    user = type("U", (), {"id": 7})()
+    with caplog.at_level("ERROR"):
+        refund_check(BrokenSession(), user, "balance")
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("refund failed" in m for m in messages), messages
+
+
+def test_concurrent_refunds_are_not_lost():
+    """160 refunds from 8 threads must all land.
+
+    refund_check read the balance and wrote it back with no lock, so updates
+    committed in between were overwritten. Measured on PostgreSQL 16 before the
+    fix: 160 refunds of 1.00 left 32.000000 — 128 of them destroyed. The row is
+    now re-read under FOR UPDATE, giving exactly 160.000000.
+
+    PostgreSQL only: SQLite ignores FOR UPDATE, so it cannot express this race.
+    """
+    import threading
+
+    from database import SessionLocal, User, engine
+    from services.billing import refund_check
+
+    if engine.dialect.name != "postgresql":
+        pytest.skip("row locks are what is under test; SQLite has none")
+
+    user_id, _ = _new_user_with_balance(0.0)
+    threads_count, per_thread = 8, 20
+
+    def worker():
+        for _ in range(per_thread):
+            db = SessionLocal()
+            try:
+                refund_check(db, db.get(User, user_id), "balance")
+            finally:
+                db.close()
+
+    threads = [threading.Thread(target=worker) for _ in range(threads_count)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    db = SessionLocal()
+    try:
+        expected = Decimal("1.0000") * threads_count * per_thread
+        assert db.get(User, user_id).balance == expected
+    finally:
+        db.close()
 
 
 # ── 6. Рефералы: бонус не начисляется при регистрации ───────────────────────

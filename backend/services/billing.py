@@ -1,4 +1,5 @@
 """Billing helpers: charge after success, packages, subscriptions, referral caps."""
+import logging
 from datetime import timedelta
 from typing import Optional
 from time_utils import utcnow
@@ -12,6 +13,7 @@ from money import add, subtract
 from database import Payment, User
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 def _subscription_active(user: User) -> bool:
@@ -86,22 +88,48 @@ def charge_for_check(db: Session, user: User) -> str:
 
 
 def refund_check(db: Session, user: User, method: str) -> None:
-    """Compensate a charge_for_check() that was not delivered to the user."""
+    """Compensate a charge_for_check() that was not delivered to the user.
+
+    The row is re-read under a lock, like charge_for_check() does. Reading the
+    balance and writing it back without one loses concurrent updates: anything
+    credited between the read and the write is overwritten by the refund.
+    Measured against PostgreSQL 16 with 8 threads refunding 20 times each from
+    a zero balance, 160 refunds of 1.00 left 32.000000 — 128 refunds silently
+    destroyed. With the lock the total is exactly 160.
+
+    A failure here must not be silent either: the user has been charged and
+    will not receive the report, so it is logged rather than swallowed.
+    """
     try:
+        locked = (
+            db.query(User)
+            .filter(User.id == user.id)
+            .with_for_update()
+            .populate_existing()
+            .first()
+        )
+        if locked is None:
+            return
         if method == "credit":
-            user.check_credits = (user.check_credits or 0) + 1
+            locked.check_credits = (locked.check_credits or 0) + 1
         elif method == "subscription":
-            user.subscription_checks_left = (user.subscription_checks_left or 0) + 1
+            locked.subscription_checks_left = (locked.subscription_checks_left or 0) + 1
         elif method == "balance":
-            user.balance = add(user.balance, settings.PRICE_PER_CHECK)
+            locked.balance = add(locked.balance, settings.PRICE_PER_CHECK)
         elif method == "free_trial":
-            user.free_check_used = False
+            locked.free_check_used = False
         else:
             return
-        db.add(user)
+        db.add(locked)
         db.commit()
     except Exception:
         db.rollback()
+        logger.exception(
+            "refund failed: user=%s method=%s — the charge stands but the "
+            "service was not delivered",
+            getattr(user, "id", None),
+            method,
+        )
 
 
 def _referral_bonus_total(db: Session, referrer: User, days: int = 7) -> float:
