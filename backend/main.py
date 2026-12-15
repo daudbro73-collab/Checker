@@ -226,6 +226,22 @@ if not logging.getLogger().handlers:
     )
 
 
+def _internal_error(request: Request, what: str, exc: Exception) -> HTTPException:
+    """Log the real cause and give the caller only a correlation id.
+
+    `detail=str(e)` handed internal exception text to the client. Those strings
+    routinely contain the full upstream URL, and our RPC providers put the API
+    key in the query string (TRONGRID/TRON API keys, TONAPI), so the text is a
+    credential leak, not just noise. The request id is already in every log
+    line, so support can still find the cause.
+    """
+    req_id = getattr(request.state, "request_id", "-")
+    logging.getLogger("app").error(
+        "%s failed request_id=%s: %s", what, req_id, exc, exc_info=True
+    )
+    return HTTPException(status_code=500, detail=f"{what} failed. Reference: {req_id}")
+
+
 @app.get("/health")
 def health():
     from database import SessionLocal
@@ -249,8 +265,12 @@ def health():
             else:
                 status["checks"]["lists"] = "never_synced"
     except Exception as e:
-        status["checks"]["database"] = f"error: {e}"
+        # /health is unauthenticated. The exception text carried the database
+        # socket path, database name and driver detail, which is free
+        # reconnaissance for anyone who can reach the port.
+        status["checks"]["database"] = "error"
         status["status"] = "degraded"
+        logging.getLogger("app").warning("health: database check failed: %s", e)
 
     r = get_redis()
     status["checks"]["redis"] = "ok" if r else "fallback_memory"
@@ -458,7 +478,7 @@ async def expand_graph(
     try:
         return await GraphExpanderService.expand_graph(chain, address)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _internal_error(request, "Graph expansion", e)
 
 
 @app.get("/report")
@@ -651,7 +671,7 @@ async def get_deep_graph(
         from services.deep_graph import DeepGraphService
         return await DeepGraphService.expand_deep_graph(chain, address, depth=depth_bounded)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _internal_error(request, "Deep graph expansion", e)
 
 
 

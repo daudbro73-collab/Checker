@@ -520,7 +520,44 @@ def test_health_reports_503_when_database_is_down():
         database.SessionLocal = original
 
     assert resp.status_code == 503
-    assert resp.json()["detail"]["checks"]["database"].startswith("error:")
+    checks = resp.json()["detail"]["checks"]
+    assert checks["database"] == "error"
+    # /health is public, so the body must not echo the driver's exception text
+    # (socket path, database name, host). It used to: "error: (psycopg2...
+    body = resp.text
+    assert "database is down" not in body, body
+    assert "psycopg2" not in body and "postgresql" not in body, body
+
+
+def test_graph_failure_does_not_echo_the_upstream_url():
+    """An upstream error must not hand the caller our RPC key.
+
+    `detail=str(e)` forwarded provider exceptions verbatim. Those carry the
+    request URL, and the TRON/TON RPC endpoints take the API key as a query
+    parameter, so the response body leaked a credential.
+    """
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    secret = "TRONGRID-SECRET-KEY-9f2a"
+    boom = RuntimeError(
+        f"401 from https://api.trongrid.io/v1/accounts?api_key={secret}"
+    )
+
+    user_id, _ = _new_user_with_balance(5.0)
+    with patch("services.graph_expander.GraphExpanderService.expand_graph",
+               side_effect=boom):
+        resp = TestClient(main_app()).get(
+            "/graph/expand?address=TAaWbC862cHV9vXzbxoCJZNUuQLJLKh9dy&chain=TRON",
+            headers=_auth(user_id),
+        )
+
+    assert resp.status_code == 500
+    assert secret not in resp.text, resp.text
+    assert "api.trongrid.io" not in resp.text, resp.text
+    # Still actionable: the caller gets a reference id that appears in the log.
+    assert "Reference:" in resp.json()["detail"], resp.json()
 
 
 def test_csp_enforced_in_production_only():
