@@ -153,8 +153,12 @@ def test_postgres_backup_restores_every_row(tmp_path):
             conn.execute(text(f'DROP DATABASE IF EXISTS "{scratch}"'))
             conn.execute(text(f'CREATE DATABASE "{scratch}"'))
 
+        # str(URL) masks the password as "***", which pg_restore sends verbatim
+        # and the server rejects. Local runs used a trust/peer socket, so this
+        # only surfaced against the password-protected service in CI.
+        dsn = scratch_url.render_as_string(hide_password=False)
         restore = subprocess.run(
-            [pg_restore, "--dbname", str(scratch_url), "--no-owner", "--no-privileges", str(dump)],
+            [pg_restore, "--dbname", dsn, "--no-owner", "--no-privileges", str(dump)],
             capture_output=True, text=True,
         )
         assert restore.returncode == 0, restore.stderr[:800]
