@@ -171,6 +171,53 @@ Every container has a real liveness check, not a `sys.exit(0)` stub:
 | `aml-worker` | `healthcheck_worker.py` — fails if the heartbeat is >5 min old |
 | `aml-bot` | `healthcheck_bot.py` — same, for Telegram polling |
 
+### Backups
+
+PostgreSQL is the only authoritative store — balances, payments, checks and
+API keys. Redis holds caches, heartbeats and the daily quota counters, all of
+which rebuild themselves, so restoring the database is a complete restore.
+
+```bash
+cd backend
+python scripts/backup_db.py --out /backups --keep 7
+```
+
+The script refuses to report success unless the backup can be read back:
+PostgreSQL dumps are `pg_dump --format=custom` validated with
+`pg_restore --list` (a dump that dies halfway still leaves a file of plausible
+size); SQLite uses `sqlite3.Connection.backup()`, which is safe while the app
+is writing, then `PRAGMA integrity_check`. It exits non-zero on failure, so a
+cron entry can alert.
+
+```cron
+# nightly at 03:15, keep two weeks
+15 3 * * * cd /srv/checker/backend && /srv/checker/backend/.venv/bin/python \
+           scripts/backup_db.py --out /backups --keep 14 >> /var/log/checker-backup.log 2>&1
+```
+
+Verify any backup at any time, without restoring it:
+
+```bash
+python scripts/backup_db.py --verify /backups/checker-20261215-031500.dump
+```
+
+Restore:
+
+```bash
+# PostgreSQL — into an empty database
+createdb -h localhost -U aml aml_restored
+pg_restore --dbname postgresql://aml:PASSWORD@localhost/aml_restored \
+           --no-owner --no-privileges /backups/checker-20261215-031500.dump
+# then point DATABASE_URL at aml_restored and run: alembic upgrade head
+
+# SQLite — stop the app first, then replace the file
+cp /backups/checker-20261215-031500.sqlite ./aml.db
+```
+
+`tests/test_backup.py` restores a real dump into a scratch database and
+compares row counts, the summed balance and the Alembic revision, so a change
+that breaks restore fails CI rather than the recovery.
+
 ---
 
 ## Project Structure
