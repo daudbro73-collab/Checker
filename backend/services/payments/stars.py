@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from config import get_settings
 from database import Payment, User
+from money import add
 from services.billing import apply_package
 
 logger = logging.getLogger(__name__)
@@ -69,7 +70,7 @@ def fulfill_stars_payment(
         credits_added = 1
         db.add(user)
     else:
-        user.balance = round((user.balance or 0) + amount_usd, 4)
+        user.balance = add(user.balance, amount_usd)
         db.add(user)
 
     # 3. Сохранение записи о платеже
@@ -92,7 +93,7 @@ def fulfill_stars_payment(
         if referrer and settings.REFERRER_BONUS_RATE > 0:
             referrer_bonus = round(amount_usd * settings.REFERRER_BONUS_RATE, 2)
             if referrer_bonus > 0:
-                referrer.balance = round((referrer.balance or 0) + referrer_bonus, 4)
+                referrer.balance = add(referrer.balance, referrer_bonus)
                 db.add(referrer)
                 db.add(
                     Payment(

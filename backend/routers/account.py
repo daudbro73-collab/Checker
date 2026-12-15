@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from config import get_settings
+from money import subtract
 from database import ApiKey, CheckHistory, Dispute, Payment, User
 from dependencies import get_current_user, get_db
 from rate_limit import limiter
@@ -259,7 +260,7 @@ async def create_api_key(
 
     # Charge + issue key atomically: roll back the debit if key creation fails.
     original_balance = current_user.balance
-    current_user.balance = round(current_user.balance - price, 4)
+    current_user.balance = subtract(current_user.balance, price)
     db.add(current_user)
     try:
         raw = _issue_api_key(db, current_user, plan)

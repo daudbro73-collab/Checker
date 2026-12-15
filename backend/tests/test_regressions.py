@@ -16,8 +16,19 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from decimal import Decimal  # noqa: E402
+
+from fastapi import HTTPException  # noqa: E402
+
 from rate_limit import resolve_client_ip  # noqa: E402
 from time_utils import utcnow
+
+
+def main_app():
+    """Import the app lazily: main.py reads settings at import time."""
+    import main
+
+    return main.app
 
 
 # ── 1. Client IP resolution (free-check / rate-limit spoofing) ──────────────
@@ -1200,3 +1211,184 @@ def test_daily_quota_is_atomic_on_redis():
     client.delete(key)
     assert stored == limit, f"counter overshot: {stored}, limit is {limit}"
     assert total == limit, f"{total} requests allowed, limit is {limit}"
+
+
+# ── Money arithmetic after NUMERIC(18, 6) ────────────────────────────────────
+#
+# Balances became Decimal when the money columns were migrated from Float.
+# Prices stayed float, because they come from environment variables. Mixing
+# the two raises TypeError, and `(balance or 0) + amount` hid it: a zero
+# Decimal is falsy, so it fell back to the int 0 and only the *second* top-up
+# of a customer crashed. These tests therefore never start from 0.00 — that
+# is precisely the case the old tests covered, and it is the one that passed.
+
+
+def _new_user_with_balance(balance):
+    """Create a real user row and return (id, claim_code)."""
+    import uuid
+
+    from database import SessionLocal, User
+    from services.deposit_claim import ensure_deposit_ref
+
+    tag = uuid.uuid4().hex[:10]
+    db = SessionLocal()
+    try:
+        user = User(
+            username=f"money_{tag}",
+            email=f"money_{tag}@example.io",
+            hashed_password="x",
+            balance=balance,
+            free_check_used=True,
+        )
+        db.add(user)
+        db.commit()
+        return user.id, ensure_deposit_ref(db, user)
+    finally:
+        db.close()
+
+
+def test_money_helpers_accept_every_type_money_is_mixed_with():
+    """Decimal, float, int, str and None must interoperate without TypeError."""
+    from decimal import Decimal
+
+    from money import add, money, subtract, to_decimal
+
+    assert add(Decimal("10.000000"), 5.0) == Decimal("15.0000")
+    assert add(0, 2.5) == Decimal("2.5000")
+    assert add(None, 1.25) == Decimal("1.2500")
+    assert subtract(Decimal("3.000000"), 1.0) == Decimal("2.0000")
+    assert money("0.1") == Decimal("0.1000")
+
+    # str() conversion, not Decimal(float): 0.1 must stay 0.1, not the binary
+    # expansion 0.1000000000000000055511151231257827.
+    assert to_decimal(0.1) == Decimal("0.1")
+    assert add(0.1, 0.2) == Decimal("0.3000")
+
+
+def test_second_topup_credits_a_customer_who_already_has_a_balance():
+    """The first top-up worked, the second returned HTTP 500 and was lost.
+
+    Regression: `(balance or 0) + amount` used floats while the balance was
+    zero and Decimals once it was not, so only returning customers crashed.
+    """
+    from unittest.mock import patch
+
+    from database import SessionLocal, User
+
+    user_id, code = _new_user_with_balance(10.0)
+    fake = {"verified": True, "amount": 25.0, "sender": "TME",
+            "currency": "USDT", "memo": f"Deposit {code}"}
+
+    with patch("routers.payments.ChainService.verify_tx", return_value=fake), \
+         patch("routers.payments._active_address_map", return_value={"TDEP1": None}), \
+         patch("services.payment_fulfill.screen_address",
+               return_value={"status": "pass", "reasons": []}):
+        resp = TestClient(main_app()).post(
+            "/payments/confirm",
+            json={"method": "crypto_usdt", "chain": "TRON",
+                  "tx_hash": f"second_{user_id}", "product": "balance"},
+            headers=_auth(user_id),
+        )
+
+    assert resp.status_code == 200, resp.text
+
+    db = SessionLocal()
+    try:
+        assert db.get(User, user_id).balance == Decimal("35.000000")
+    finally:
+        db.close()
+
+
+def test_charge_for_check_deducts_a_real_decimal_balance():
+    """Paying per check from a funded balance used to raise TypeError -> 500.
+
+    The old unit test built a User with a float balance in memory, so it could
+    never see this; only a value loaded from the database is a Decimal.
+    """
+    from decimal import Decimal
+
+    from database import SessionLocal, User
+    from services.billing import charge_for_check
+
+    user_id, _ = _new_user_with_balance(3.0)
+    db = SessionLocal()
+    try:
+        user = db.get(User, user_id)
+        assert isinstance(user.balance, Decimal)
+        method = charge_for_check(db, user)
+        assert method == "balance"
+        assert user.balance == Decimal("2.000000")
+    finally:
+        db.close()
+
+
+def test_api_key_purchase_deducts_a_real_decimal_balance():
+    """Buys an API key for a funded customer — used to be HTTP 500."""
+    from config import get_settings
+    from database import SessionLocal, User
+
+    price = get_settings().API_PLANS["api_starter"]["price"]
+    user_id, _ = _new_user_with_balance(float(price) + 5.0)
+
+    resp = TestClient(main_app()).post("/auth/api-keys?plan=api_starter",
+                                       headers=_auth(user_id))
+    assert resp.status_code == 200, resp.text
+
+    db = SessionLocal()
+    try:
+        assert db.get(User, user_id).balance == Decimal("5.000000")
+    finally:
+        db.close()
+
+
+def test_concurrent_charges_charge_only_once():
+    """Two simultaneous charges from 1.00 must not both succeed.
+
+    `with_for_update()` alone was not enough: the user was already in the
+    session (loaded by get_current_user), so the identity map returned the
+    stale instance and both transactions deducted the old balance — two checks
+    for one payment, second debit lost. populate_existing() fixes it.
+
+    PostgreSQL only: SQLite ignores FOR UPDATE and serialises writers, so it
+    cannot express the race this test is about.
+    """
+    import threading
+
+    from database import SessionLocal, User, engine
+    from services.billing import charge_for_check
+
+    if engine.dialect.name != "postgresql":
+        pytest.skip("row locks are what is under test; SQLite has none")
+
+    user_id, _ = _new_user_with_balance(1.0)
+    results = {}
+    barrier = threading.Barrier(2)
+
+    def worker(name):
+        db = SessionLocal()
+        try:
+            user = db.get(User, user_id)      # what get_current_user does
+            barrier.wait()                    # both reach the charge together
+            try:
+                results[name] = charge_for_check(db, user)
+            except HTTPException as exc:
+                results[name] = exc.status_code
+        finally:
+            db.close()
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in ("A", "B")]
+    threads[0].start()
+    threads[1].start()
+    for t in threads:
+        t.join()
+
+    charged = [v for v in results.values() if v == "balance"]
+    refused = [v for v in results.values() if v == 402]
+    assert len(charged) == 1, f"expected exactly one charge, got {results}"
+    assert len(refused) == 1, f"the other request must be refused, got {results}"
+
+    db = SessionLocal()
+    try:
+        assert db.get(User, user_id).balance == Decimal("0.000000")
+    finally:
+        db.close()

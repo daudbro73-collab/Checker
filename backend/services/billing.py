@@ -8,6 +8,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from config import get_settings
+from money import add, subtract
 from database import Payment, User
 
 settings = get_settings()
@@ -37,8 +38,23 @@ def charge_for_check(db: Session, user: User) -> str:
 
     The deduction + commit happens atomically (row lock). If saving the check
     afterwards fails, call refund_check() with the returned method.
+
+    ``populate_existing()`` is not optional. The caller passes the user that
+    ``get_current_user`` already loaded into this session, so without it the
+    identity map returns that same instance with its *original* attribute
+    values: SELECT … FOR UPDATE blocks correctly, but the balance it acts on is
+    the stale one read before the lock. Two requests that both saw a balance of
+    1.00 then both deducted 1.00, both succeeded, and the user received two
+    checks for one. Measured against PostgreSQL 16 before the fix: two charges
+    from a balance of 1.00 left 0.000000 — the second debit was lost.
     """
-    locked_user = db.query(User).filter(User.id == user.id).with_for_update().first()
+    locked_user = (
+        db.query(User)
+        .filter(User.id == user.id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
     if not locked_user:
         raise HTTPException(status_code=404, detail="User not found")
 
@@ -63,7 +79,7 @@ def charge_for_check(db: Session, user: User) -> str:
     if (locked_user.balance or 0) < settings.PRICE_PER_CHECK:
         raise HTTPException(status_code=402, detail="Insufficient balance. Please top up.")
 
-    locked_user.balance = round(locked_user.balance - settings.PRICE_PER_CHECK, 4)
+    locked_user.balance = subtract(locked_user.balance, settings.PRICE_PER_CHECK)
     db.add(locked_user)
     db.commit()
     return "balance"
@@ -77,7 +93,7 @@ def refund_check(db: Session, user: User, method: str) -> None:
         elif method == "subscription":
             user.subscription_checks_left = (user.subscription_checks_left or 0) + 1
         elif method == "balance":
-            user.balance = round((user.balance or 0) + settings.PRICE_PER_CHECK, 4)
+            user.balance = add(user.balance, settings.PRICE_PER_CHECK)
         elif method == "free_trial":
             user.free_check_used = False
         else:
@@ -147,8 +163,8 @@ def grant_referral_check_bonus(db: Session, user: User, referrer: Optional[User]
     if cap > 0 and _referral_bonus_total(db, referrer) + bonus > cap:
         return 0.0
 
-    user.balance = round((user.balance or 0) + bonus, 4)
-    referrer.balance = round((referrer.balance or 0) + bonus, 4)
+    user.balance = add(user.balance, bonus)
+    referrer.balance = add(referrer.balance, bonus)
     db.add(referrer)
     db.add(user)
     db.commit()

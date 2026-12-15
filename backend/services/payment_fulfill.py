@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from config import get_settings
 from database import Payment, User
+from money import add
 from services.billing import apply_package
 from services.deposit_pool import find_deposit_by_address, is_active_pool_address, quarantine_address
 from services.deposit_screening import REJECT, REVIEW, screen_address, screening_to_json
@@ -163,7 +164,7 @@ async def verify_and_fulfill_crypto_payment(
         credits_added = 1
         db.add(current_user)
     else:
-        current_user.balance = round((current_user.balance or 0) + amount, 4)
+        current_user.balance = add(current_user.balance, amount)
         db.add(current_user)
 
     referrer_bonus = 0.0
@@ -175,7 +176,7 @@ async def verify_and_fulfill_crypto_payment(
             candidate = round(amount * settings.REFERRER_BONUS_RATE, 2)
             if candidate > 0 and _within_referral_cap(db, referrer, candidate):
                 referrer_bonus = candidate
-                referrer.balance = round((referrer.balance or 0) + referrer_bonus, 4)
+                referrer.balance = add(referrer.balance, referrer_bonus)
                 db.add(referrer)
                 db.add(Payment(
                     user_id=referrer.id,
@@ -187,7 +188,7 @@ async def verify_and_fulfill_crypto_payment(
                 ))
         if previous_completed == 0 and settings.REFERRED_USER_FIRST_TOPUP_BONUS > 0:
             welcome = round(settings.REFERRED_USER_FIRST_TOPUP_BONUS, 2)
-            current_user.balance = round((current_user.balance or 0) + welcome, 4)
+            current_user.balance = add(current_user.balance, welcome)
             db.add(Payment(
                 user_id=current_user.id,
                 amount=welcome,
