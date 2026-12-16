@@ -149,7 +149,7 @@ Each risk factor includes signal type, confidence level (`low/medium/high`), and
 
 ## 🛡️ Security Highlights
 
-- **JWT** authentication (python-jose) with configurable expiry
+- **JWT** authentication (PyJWT) with configurable expiry
 - **Telegram `initData` HMAC** validation — prevents fake auth
 - **Bcrypt** password hashing (passlib)
 - **Rate limiting** per real IP — Cloudflare + X-Forwarded-For aware

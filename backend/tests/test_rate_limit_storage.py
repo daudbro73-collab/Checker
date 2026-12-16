@@ -14,7 +14,11 @@ from pathlib import Path
 
 import pytest
 from limits import parse
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
 from limits.strategies import FixedWindowRateLimiter
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -174,11 +178,6 @@ def test_cooldown_skips_redis_entirely_while_degraded():
 
 def test_limiter_does_not_raise_when_redis_dies_mid_flight(monkeypatch):
     """The app-level promise: a dead Redis yields a verdict, not a 500."""
-    from fastapi import FastAPI, Request
-    from fastapi.testclient import TestClient
-    from slowapi import Limiter, _rate_limit_exceeded_handler
-    from slowapi.errors import RateLimitExceeded
-
     import rate_limit as rl
 
     # Going through the real scheme means the test exercises the same wiring the

@@ -292,28 +292,28 @@ def health():
 def read_root(request: Request, lang: str = "en"):
     if lang not in SUPPORTED_LANGS:
         lang = "en"
-    return templates.TemplateResponse("index.html", {"request": request, "trans": get_trans(lang), "lang": lang})
+    return templates.TemplateResponse(request, "index.html", {"trans": get_trans(lang), "lang": lang})
 
 
 @app.get("/webapp")
 def read_webapp(request: Request, lang: str = "en"):
     if lang not in SUPPORTED_LANGS:
         lang = "en"
-    return templates.TemplateResponse("webapp.html", {"request": request, "trans": get_trans(lang), "lang": lang})
+    return templates.TemplateResponse(request, "webapp.html", {"trans": get_trans(lang), "lang": lang})
 
 
 @app.get("/privacy")
 def privacy_page(request: Request, lang: str = "en"):
     if lang not in SUPPORTED_LANGS:
         lang = "en"
-    return templates.TemplateResponse("privacy.html", {"request": request, "trans": get_trans(lang), "lang": lang})
+    return templates.TemplateResponse(request, "privacy.html", {"trans": get_trans(lang), "lang": lang})
 
 
 @app.get("/terms")
 def terms_page(request: Request, lang: str = "en"):
     if lang not in SUPPORTED_LANGS:
         lang = "en"
-    return templates.TemplateResponse("terms.html", {"request": request, "trans": get_trans(lang), "lang": lang})
+    return templates.TemplateResponse(request, "terms.html", {"trans": get_trans(lang), "lang": lang})
 
 
 def _save_check(db: Session, user_id, result: dict, is_free: bool = False) -> CheckHistory:
@@ -551,8 +551,7 @@ async def shared_report(token: str, request: Request, format: str = "html", db: 
     }
     if format == "json":
         return payload
-    return templates.TemplateResponse("share.html", {
-        "request": request,
+    return templates.TemplateResponse(request, "share.html", {
         "data": payload,
         "token": token,
         "expires_at": iso_utc(row.share_expires_at),
@@ -587,8 +586,7 @@ async def verify_report_page(report_id: str, request: Request, db: Session = Dep
     ).first()
 
     if not row:
-        return templates.TemplateResponse("verify.html", {
-            "request": request,
+        return templates.TemplateResponse(request, "verify.html", {
             "found": False,
             "query": clean_id,
         }, status_code=404)
@@ -603,8 +601,7 @@ async def verify_report_page(report_id: str, request: Request, db: Session = Dep
     elif row.risk_score >= 20:
         cex_profile = "Повышенное внимание"
 
-    return templates.TemplateResponse("verify.html", {
-        "request": request,
+    return templates.TemplateResponse(request, "verify.html", {
         "found": True,
         "expired": is_expired,
         "report_id": row.report_id or clean_id,

@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer, APIKeyHeader
-from jose import JWTError, jwt
+import jwt
 from sqlalchemy.orm import Session
 
 from database import SessionLocal, User, ApiKey
@@ -38,7 +38,7 @@ async def get_current_user(
         sub = payload.get("sub")
         if sub is None:
             raise credentials_exception
-    except JWTError:
+    except jwt.PyJWTError:
         raise credentials_exception
 
     # Unified subject: internal user_id

@@ -10,6 +10,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Dependency advisories, checked against the pinned set that production
+  # installs. A CVE in the lock is a CVE in the deployed image, so this runs on
+  # every push and does not depend on the test matrix.
+  security:
+    name: Dependency audit (pip-audit)
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # `--strict` fails on any error as well as on findings, so a network or
+      # resolver problem cannot silently turn the gate green.
+      - name: Audit the lock
+        run: |
+          python -m pip install --quiet --upgrade pip pip-audit
+          if ! pip-audit -r requirements.lock --strict --progress-spinner off > audit.log 2>&1; then
+            cat audit.log | tail -60 | while IFS= read -r line; do
+              echo "::error title=pip-audit::$line"
+            done
+            cat audit.log
+            exit 1
+          fi
+          cat audit.log
+
   backend:
     name: Backend (${{ matrix.db }}, Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest

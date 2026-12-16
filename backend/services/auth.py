@@ -2,7 +2,7 @@ from datetime import timedelta
 from typing import Optional
 from time_utils import utcnow
 
-from jose import jwt
+import jwt
 from passlib.context import CryptContext
 
 from config import get_settings

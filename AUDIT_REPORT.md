@@ -26,7 +26,7 @@
 | СУБД | SQLite по умолчанию (`sqlite:///./aml.db`), PostgreSQL в docker-compose |
 | Кеш | Redis с in-memory fallback |
 | Деплой | Docker Compose: `aml-backend`, `aml-worker`, `aml-bot`, `postgres:16-alpine`, `redis:7-alpine` |
-| Аутентификация | JWT (python-jose) + HMAC Telegram `initData` + API-ключи (`X-API-Key`) |
+| Аутентификация | JWT (PyJWT) + HMAC Telegram `initData` + API-ключи (`X-API-Key`) |
 | Платежи | USDT через пул депозитных адресов (TRON/ETH/BSC/SOL), Telegram Stars, заглушки СБП/карт |
 | Продукт | AML-скоринг 0–100 по 6 сетям (ETH, TRON, BTC, BSC, SOL, TON), PDF-отчёты, верификация, мониторинг адресов, рефералы, API-планы |
 | Состояние git | 1 коммит, чистое дерево, утечек секретов в истории нет ✅ |

@@ -1,0 +1,49 @@
+# Dependencies are updated in reviewed PRs instead of in a panic after a CVE.
+#
+# The Python ecosystem is the one that matters here: the lock is what Docker
+# installs, so a Dependabot bump lands in `requirements.lock` (and the matching
+# range in `requirements.txt`) with the full test suite running on the PR.
+version: 2
+
+updates:
+  - package-ecosystem: "pip"
+    directory: "/backend"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Madrid"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps"
+    groups:
+      # One PR for routine patch bumps keeps the queue short; major and minor
+      # updates still come separately so they can be tested on their own.
+      patch-and-digest:
+        applies-to: version-updates
+        update-types: ["patch"]
+    ignore:
+      # sqlalchemy 2.1 changes ORM defaults; the range in requirements.txt keeps
+      # us on 2.0 until that migration is done deliberately.
+      - dependency-name: "sqlalchemy"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Madrid"
+    commit-message:
+      prefix: "ci"
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Madrid"
+    commit-message:
+      prefix: "docker"

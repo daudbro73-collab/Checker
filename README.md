@@ -261,7 +261,7 @@ Checker/
 
 ## Security
 
-- JWT tokens (python-jose) with configurable expiry + refresh
+- JWT tokens (PyJWT) with configurable expiry + refresh
 - Telegram `initData` validated via HMAC-SHA256 (bot token as key)
 - Bcrypt password hashing (passlib, rounds=12)
 - Rate limiting per real IP (SlowAPI + Cloudflare CF-Connecting-IP header), with counters
@@ -277,6 +277,9 @@ Checker/
 - `X-Forwarded-For` honoured only from `TRUSTED_PROXIES` (no IP spoofing of free checks)
 - Referral bonuses paid on first **paid** top-up only, with a rolling weekly cap
 - All secrets via environment variables — nothing hardcoded
+- Dependencies pinned in `requirements.lock` and audited on every push (`pip-audit
+  --strict`, blocking); Dependabot opens weekly PRs so bumps are tested, not improvised
+  after an advisory lands
 - OFAC screen runs **before** crediting any crypto deposit
 
 ---
@@ -291,7 +294,9 @@ CI runs the same suite on every push via `.github/workflows/ci.yml`:
 `pyflakes` fatal-error gate → import app → *import must not create schema* →
 `alembic upgrade head` (console script, as in Docker) → pytest. It installs from
 `requirements.lock` and fails if `requirements.txt` resolves to different
-versions, so the deploy path is the one that gets tested.
+versions, so the deploy path is the one that gets tested. A separate job runs
+`pip-audit -r requirements.lock --strict`, so a known CVE in the pinned set fails
+the build instead of shipping.
 
 Covers: Stars fulfillment idempotency · Stars↔USD conversion · USDT payment sessions · JWT auth flow · HMAC Telegram validation · graph expansion depth · deposit pool rotation · billing deductions · deposit claim attribution · shared HTTP client reuse · strict CSP (no inline handlers/scripts may return)
 
