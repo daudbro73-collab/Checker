@@ -33,6 +33,7 @@ def check_sanctions(address: str):
             "source_url": data.get("source_url"),
             "listed_at": data.get("listed_at"),
             "confidence": "high",
+            "checked": True,
         }
 
     db = SessionLocal()
@@ -47,13 +48,18 @@ def check_sanctions(address: str):
                 "source_url": getattr(record, "source_url", None),
                 "listed_at": record.updated_at.isoformat() if record.updated_at else None,
                 "confidence": "high",
+                "checked": True,
             }
     except Exception as e:
+        # A failed lookup is not a clean address. Callers that gate money on
+        # this (deposit screening) must be able to tell the two apart.
         print(f"DB Error checking sanctions: {e}")
+        return {"is_sanctioned": False, "source": None, "category": None,
+                "reason": None, "checked": False}
     finally:
         db.close()
 
-    return {"is_sanctioned": False, "source": None, "category": None, "reason": None}
+    return {"is_sanctioned": False, "source": None, "category": None, "reason": None, "checked": True}
 
 
 def bulk_check_sanctions(addresses):

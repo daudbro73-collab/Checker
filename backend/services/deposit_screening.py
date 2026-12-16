@@ -30,6 +30,12 @@ async def screen_address(address: str, chain: str) -> dict[str, Any]:
     sanctions = check_sanctions(addr)
     if sanctions.get("is_sanctioned"):
         reasons.append(f"sanctions:{sanctions.get('source') or 'OFAC'}")
+    # "Could not check" is not "clean": hold the payment for a human instead of
+    # crediting on a lookup that never ran. Not REJECT — that quarantines the
+    # deposit address, and an infrastructure hiccup must not burn a slot.
+    sanctions_unknown = sanctions.get("checked") is False
+    if sanctions_unknown:
+        reasons.append("sanctions_unavailable")
 
     live = await fetch_live_signals(chain, addr)
     if live.get("tether_blacklisted"):
@@ -50,9 +56,16 @@ async def screen_address(address: str, chain: str) -> dict[str, Any]:
         "reasons": reasons,
     }
 
-    hard = [r for r in reasons if r.startswith("sanctions") or r == "tether_blacklist" or r == "goplus:sanctioned"]
+    hard = [
+        r for r in reasons
+        if r != "sanctions_unavailable"
+        and (r.startswith("sanctions") or r == "tether_blacklist" or r == "goplus:sanctioned")
+    ]
     if hard:
         return {"status": REJECT, "reasons": reasons, "detail": detail}
+
+    if sanctions_unknown:
+        return {"status": REVIEW, "reasons": reasons, "detail": detail}
 
     soft = [r for r in reasons if r.startswith("goplus:")]
     if soft:
