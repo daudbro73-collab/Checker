@@ -366,7 +366,7 @@ def _edges_from_tx_list(tx_list: list, main: str, default_ccy: str, chain_type: 
             continue
         frm = _norm_id(tx.get("from") or "", chain_type)
         to = _norm_id(tx.get("to") or "", chain_type)
-        val = _parse_tx_value(tx.get("value"))
+        val = parse_tx_value(tx.get("value"))
         ccy = default_ccy
         raw_val = str(tx.get("value") or "")
         for token in ("USDT", "USDC", "TRX", "ETH", "BTC", "WETH"):
@@ -375,8 +375,10 @@ def _edges_from_tx_list(tx_list: list, main: str, default_ccy: str, chain_type: 
                 break
         if tx.get("token"):
             ccy = str(tx.get("token"))
-        # Never put TRC-10 spam / dust into the flow graph
-        if (ccy or "").upper() in ("TRC10", "TRC-10") or "(TRC-10)" in raw_val:
+        # Never put TRC-10 spam / dust into the flow graph. TronGrid labels it
+        # in the value ("12 FOO (TRC-10)"), the token field, or neither.
+        if (ccy or "").upper().replace("-", "") == "TRC10" \
+                or "TRC10" in raw_val.upper().replace("-", ""):
             continue
         if frm and to and (frm == main or to == main) and val > DUST:
             out.append({
@@ -389,12 +391,19 @@ def _edges_from_tx_list(tx_list: list, main: str, default_ccy: str, chain_type: 
     return out
 
 
-def _parse_tx_value(v: Any) -> float:
+def parse_tx_value(v: Any) -> float:
+    """Amount out of anything an explorer hands us: 1.5, "1.5 TRX", None.
+
+    Several sources (TronGrid, TonAPI, Solana) put the unit in the same field,
+    so this has to survive strings before any arithmetic touches the value.
+    """
     if v is None:
         return 0.0
     if isinstance(v, (int, float)):
         return float(v)
-    s = str(v).replace(",", "").strip().split()
+    if isinstance(v, str):
+        v = v.replace(",", "").replace("\u00a0", " ").strip()
+    s = str(v).split()
     if not s:
         return 0.0
     try:

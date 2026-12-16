@@ -1,6 +1,7 @@
 import asyncio
 
 from services.chain import ChainService
+from services.graph import DUST, parse_tx_value
 from services.sanctions import bulk_check_sanctions
 
 
@@ -27,12 +28,14 @@ class GraphExpanderService:
         outgoing = {} # addr -> volume
 
         for tx in direct_txs:
-            src = tx.get("source") or ""
-            dst = tx.get("target") or ""
-            val = tx.get("value") or 0
+            src = tx.get("source") or tx.get("from") or ""
+            dst = tx.get("target") or tx.get("to") or ""
+            # TronGrid, TonAPI and Solana return "1.5 TRX" / "0.0 SOL", not a
+            # number: summing them raw raised TypeError and 500'd the endpoint.
+            val = parse_tx_value(tx.get("value"))
 
             # Пропускаем транзакции с отсутствующими адресами или self-transfers
-            if not src or not dst or src == dst:
+            if not src or not dst or src.lower() == dst.lower() or val <= DUST:
                 continue
 
             if src.lower() == address.lower():
@@ -56,18 +59,28 @@ class GraphExpanderService:
         results = await asyncio.gather(*tasks, return_exceptions=True)
         
         # 4. Merge Data
+        def _usable(edge: dict) -> bool:
+            """Self-transfers and zero-value moves are not flows."""
+            src = (edge.get("source") or edge.get("from") or "")
+            dst = (edge.get("target") or edge.get("to") or "")
+            if not src or not dst or src.lower() == dst.lower():
+                return False
+            return parse_tx_value(edge.get("value")) > DUST
+
         all_edges = []
         # Add direct edges first with hop=1
         for edge in direct_txs:
             edge["hop"] = 1
-            all_edges.append(edge)
-        
+            if _usable(edge):
+                all_edges.append(edge)
+
         # Add expanded edges with hop=2
         for res in results:
             if isinstance(res, list):
                 for edge in res:
                     edge["hop"] = 2
-                    all_edges.append(edge)
+                    if _usable(edge):
+                        all_edges.append(edge)
                     
         # 5. Build Final Node/Edge Structure for Cytoscape
         
@@ -75,8 +88,9 @@ class GraphExpanderService:
         unique_addrs = set()
         unique_addrs.add(address)
         for edge in all_edges:
-            unique_addrs.add(edge["source"])
-            unique_addrs.add(edge["target"])
+            unique_addrs.add(edge.get("source") or "")
+            unique_addrs.add(edge.get("target") or "")
+        unique_addrs.discard("")
             
         # Bulk check sanctions (Optimized)
         sanction_map = bulk_check_sanctions(list(unique_addrs))
@@ -105,10 +119,12 @@ class GraphExpanderService:
 
         # Process edges to build nodes and edges list
         for i, edge in enumerate(all_edges):
-            src = edge["source"]
-            dst = edge["target"]
-            val = edge["value"]
+            src = edge.get("source") or ""
+            dst = edge.get("target") or ""
+            val = parse_tx_value(edge.get("value"))
             hop = edge.get("hop", 1)
+            if not src or not dst:
+                continue
             
             # Add Source Node
             if src not in added_nodes:

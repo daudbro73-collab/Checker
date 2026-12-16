@@ -27,6 +27,9 @@ async def fetch_live_signals(chain: str, address: str) -> dict[str, Any]:
     result = {
         "goplus": None,
         "tether_blacklisted": False,
+        # False means "the contract call did not answer" — not "clean". Callers
+        # that gate money on this (deposit screening) treat it as unverified.
+        "tether_checked": False,
         "sources": [],
     }
 
@@ -35,10 +38,12 @@ async def fetch_live_signals(chain: str, address: str) -> dict[str, Any]:
         result["goplus"] = goplus
         result["sources"].append({"name": "GoPlus", "freshness": "live"})
 
-    if chain in ("ETH", "TRON"):
+    if chain in ("ETH", "BSC", "TRON"):
         bl = await _tether_blacklisted(chain, address)
         result["tether_blacklisted"] = bool(bl)
-        result["sources"].append({"name": "Tether isBlackListed", "freshness": "live"})
+        result["tether_checked"] = bl is not None
+        if bl is not None:
+            result["sources"].append({"name": "Tether isBlackListed", "freshness": "live"})
 
     cache_set(cache_key, json.dumps(result), ttl_seconds=86400)
     return result
@@ -73,7 +78,8 @@ async def _goplus_check(chain: str, address: str):
     return None
 
 
-async def _tether_blacklisted(chain: str, address: str) -> bool:
+async def _tether_blacklisted(chain: str, address: str):
+    """True if frozen, False if the contract says no, None if nobody answered."""
     try:
         if chain == "ETH":
             return await _eth_is_blacklisted(address)
@@ -82,8 +88,8 @@ async def _tether_blacklisted(chain: str, address: str) -> bool:
         if chain == "TRON":
             return await _tron_is_blacklisted(address)
     except Exception:
-        return False
-    return False
+        return None
+    return None
 
 
 async def _eth_is_blacklisted(address: str) -> bool:
@@ -99,11 +105,14 @@ async def _eth_is_blacklisted(address: str) -> bool:
     client = get_http_client()
     resp = await client.post("https://rpc.ankr.com/eth", json=payload, timeout=6.0)
     if resp.status_code != 200:
-        return False
+        return None
     result = (resp.json() or {}).get("result", "0x")
     if not result or result == "0x":
-        return False
-    return int(result, 16) != 0
+        return None
+    try:
+        return int(result, 16) != 0
+    except (TypeError, ValueError):
+        return None
 
 
 async def _bsc_is_blacklisted(address: str) -> bool:
@@ -119,11 +128,14 @@ async def _bsc_is_blacklisted(address: str) -> bool:
     client = get_http_client()
     resp = await client.post("https://rpc.ankr.com/bsc", json=payload, timeout=6.0)
     if resp.status_code != 200:
-        return False
+        return None
     result = (resp.json() or {}).get("result", "0x")
     if not result or result == "0x":
-        return False
-    return int(result, 16) != 0
+        return None
+    try:
+        return int(result, 16) != 0
+    except (TypeError, ValueError):
+        return None
 
 
 async def _tron_is_blacklisted(address: str) -> bool:
@@ -144,15 +156,18 @@ async def _tron_is_blacklisted(address: str) -> bool:
             "visible": True,
         }, timeout=6.0)
         if resp.status_code != 200:
-            return False
+            return None
         data = resp.json()
         # constant_result is hex list
         cr = data.get("constant_result") or []
         if not cr:
-            return False
-        return int(cr[0], 16) != 0
+            return None
+        try:
+            return int(cr[0], 16) != 0
+        except (TypeError, ValueError):
+            return None
     except Exception:
-        return False
+        return None
 
 
 def _tron_address_param_placeholder(address: str) -> str:

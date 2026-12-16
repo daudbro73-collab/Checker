@@ -347,8 +347,12 @@ def _human_verdict(level: str, factors: list, sanctions: dict, live: dict, meta:
         },
         {
             "name": "Черный список смарт-контракта Tether USDT",
-            "passed": not bool(live.get("tether_blacklisted")),
-            "note": "Чисто" if not bool(live.get("tether_blacklisted")) else "Адрес в блэклисте Tether",
+            "passed": not bool(live.get("tether_blacklisted")) and live.get("tether_checked") is not False,
+            "note": (
+                "Адрес в блэклисте Tether" if live.get("tether_blacklisted")
+                else "Не проверено: контракт USDT не ответил" if live.get("tether_checked") is False
+                else "Чисто"
+            ),
         },
         {
             "name": "Валидность активов (Fake Asset Shield)",

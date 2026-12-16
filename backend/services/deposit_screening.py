@@ -40,6 +40,10 @@ async def screen_address(address: str, chain: str) -> dict[str, Any]:
     live = await fetch_live_signals(chain, addr)
     if live.get("tether_blacklisted"):
         reasons.append("tether_blacklist")
+    # Same rule as the list lookup: an unanswered contract call is not a pass.
+    tether_unknown = live.get("tether_checked") is False and (chain or "").upper() in ("ETH", "BSC", "TRON")
+    if tether_unknown:
+        reasons.append("tether_unavailable")
 
     goplus = live.get("goplus") or {}
     if isinstance(goplus, dict):
@@ -56,15 +60,16 @@ async def screen_address(address: str, chain: str) -> dict[str, Any]:
         "reasons": reasons,
     }
 
+    unverified = {"sanctions_unavailable", "tether_unavailable"}
     hard = [
         r for r in reasons
-        if r != "sanctions_unavailable"
+        if r not in unverified
         and (r.startswith("sanctions") or r == "tether_blacklist" or r == "goplus:sanctioned")
     ]
     if hard:
         return {"status": REJECT, "reasons": reasons, "detail": detail}
 
-    if sanctions_unknown:
+    if sanctions_unknown or tether_unknown:
         return {"status": REVIEW, "reasons": reasons, "detail": detail}
 
     soft = [r for r in reasons if r.startswith("goplus:")]
