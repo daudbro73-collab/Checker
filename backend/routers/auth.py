@@ -24,7 +24,13 @@ from config import get_settings
 from database import User
 from rate_limit import limiter
 from dependencies import get_db, get_current_user
-from services.auth import get_password_hash, verify_password, create_access_token
+from services.auth import (
+    BCRYPT_MAX_BYTES,
+    create_access_token,
+    get_password_hash,
+    password_too_long,
+    verify_password,
+)
 from sqlalchemy import func
 from database import Payment
 
@@ -41,9 +47,13 @@ class UserCreate(BaseModel):
 
     @field_validator("password")
     @classmethod
-    def password_min_length(cls, v: str) -> str:
+    def password_length(cls, v: str) -> str:
         if len(v) < 8:
             raise ValueError("Password must be at least 8 characters")
+        if password_too_long(v):
+            # bcrypt refuses >72 bytes; without this the hash call raised and
+            # the endpoint answered 500 to a perfectly ordinary long password.
+            raise ValueError(f"Password must be at most {BCRYPT_MAX_BYTES} bytes in UTF-8")
         return v
 
 

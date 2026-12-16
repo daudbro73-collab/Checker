@@ -252,7 +252,8 @@ jobs:
             --cov=services.chain --cov=services.analysis \
             --cov=services.deposit_pool --cov=services.deposit_screening \
             --cov=services.graph --cov=services.graph_expander \
-            --cov=services.live_signals \
+            --cov=services.live_signals --cov=routers.auth \
+            --cov=routers.payments --cov=routers.monitors \
             --cov-report=term-missing --cov-fail-under=80
 
       # A skipped restore test means backups are unverified, which is the whole

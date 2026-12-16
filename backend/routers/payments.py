@@ -120,6 +120,13 @@ async def create_payment(
         raise HTTPException(status_code=400, detail="Unknown payment method")
 
     chain = (body.chain or "TRON").upper()
+    # `_parse_pool_env` falls back to the ETH pool for any unknown chain name, so
+    # without this check chain=FOO handed out an ETH address labelled "FOO" — a
+    # payer following the instructions would send funds to the wrong network.
+    if chain not in settings.ALLOWED_CHAINS:
+        raise HTTPException(status_code=400, detail=f"Unsupported chain: {chain}")
+    if body.amount_usd is not None and body.amount_usd <= 0:
+        raise HTTPException(status_code=400, detail="amount_usd must be positive")
     product = body.product or "single_check"
     try:
         if product == "balance" and body.amount_usd:
@@ -189,6 +196,8 @@ async def confirm_payment(
         raise HTTPException(status_code=501, detail=f"Confirm for '{body.method}' not live yet")
 
     chain = (body.chain or "TRON").upper()
+    if chain not in settings.ALLOWED_CHAINS:
+        raise HTTPException(status_code=400, detail=f"Unsupported chain: {chain}")
     tx_hash = (body.tx_hash or "").strip()
     if not tx_hash:
         raise HTTPException(status_code=400, detail="Transaction hash is required")
