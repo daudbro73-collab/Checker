@@ -32,6 +32,16 @@ _SPAM_KEYWORDS = re.compile(
 )
 
 
+class SolanaRPCUnavailable(RuntimeError):
+    """No endpoint produced a JSON-RPC reply, so the call learned nothing.
+
+    A node answering `{"result": null}` for `getTransaction` means "no such
+    transaction" — that is an answer. Two endpoints timing out means we did not
+    look. Callers need the difference: one is "your transfer is not here", the
+    other is "try again in a minute".
+    """
+
+
 class SolanaService:
     RPC_ENDPOINTS = [
         "https://api.mainnet-beta.solana.com",
@@ -47,26 +57,55 @@ class SolanaService:
             "method": method,
             "params": params,
         }
+        answered = False
         for endpoint in cls.RPC_ENDPOINTS:
             try:
                 async with httpx.AsyncClient(timeout=timeout) as client:
                     resp = await client.post(endpoint, json=payload)
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        if "result" in data:
-                            return data["result"]
-                        if "error" in data:
-                            logger.warning("Solana RPC error from %s on %s: %s", endpoint, method, data["error"])
+                if resp.status_code != 200:
+                    logger.warning("Solana RPC HTTP %s from %s on %s", resp.status_code, endpoint, method)
+                    continue
+                data = resp.json()
             except Exception as e:
                 logger.debug("Solana RPC endpoint %s failed for %s: %s", endpoint, method, e)
                 continue
-        return None
+            if "result" in data:
+                # May legitimately be None (unknown signature / empty account).
+                return data["result"]
+            answered = True
+            if "error" in data:
+                logger.warning("Solana RPC error from %s on %s: %s", endpoint, method, data["error"])
+        if answered:
+            # The node replied, it just had no result to give: not an outage.
+            return None
+        raise SolanaRPCUnavailable(
+            f"no endpoint answered {method} ({len(cls.RPC_ENDPOINTS)} tried)"
+        )
 
     @classmethod
     async def get_wallet_stats(cls, address: str) -> Dict[str, Any]:
+        """Stats for an address, or an error payload if the RPC is down.
+
+        Returning zeros when nothing answered would describe a healthy empty
+        wallet that does not exist.
         """
-        Gathers comprehensive on-chain stats for a Solana address.
-        """
+        try:
+            return await cls._wallet_stats(address)
+        except SolanaRPCUnavailable as exc:
+            return {
+                "chain": "SOL",
+                "address": address,
+                "balance": 0.0,
+                "balance_native_symbol": "SOL",
+                "balance_usdt": 0.0,
+                "tx_count": 0,
+                "tx_list": [],
+                "error": str(exc),
+            }
+
+    @classmethod
+    async def _wallet_stats(cls, address: str) -> Dict[str, Any]:
+        """Gathers comprehensive on-chain stats for a Solana address."""
         ok, err = validate_solana_address(address)
         if not ok:
             return {
@@ -152,10 +191,15 @@ class SolanaService:
         enriched_count = 0
         for tx in tx_list[:5]:
             sig = tx["hash"]
-            tx_detail = await cls._rpc_call(
-                "getTransaction",
-                [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}]
-            )
+            try:
+                tx_detail = await cls._rpc_call(
+                    "getTransaction",
+                    [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}]
+                )
+            except SolanaRPCUnavailable as exc:
+                # Keep the signatures we already have; enrichment is optional.
+                logger.debug("Solana enrichment stopped on %s: %s", sig, exc)
+                break
             if tx_detail and isinstance(tx_detail, dict):
                 try:
                     meta = tx_detail.get("meta", {})
@@ -228,10 +272,13 @@ class SolanaService:
         if not signature or not expected_dest:
             return {"verified": False, "error": "Signature and expected destination required"}
 
-        tx_detail = await cls._rpc_call(
-            "getTransaction",
-            [signature, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}],
-        )
+        try:
+            tx_detail = await cls._rpc_call(
+                "getTransaction",
+                [signature, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}],
+            )
+        except SolanaRPCUnavailable as exc:
+            return {"verified": False, "error": str(exc), "unavailable": True}
         if not tx_detail or not isinstance(tx_detail, dict):
             return {"verified": False, "error": "Transaction not found on Solana"}
 
