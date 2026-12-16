@@ -296,7 +296,9 @@ CI runs the same suite on every push via `.github/workflows/ci.yml`:
 `requirements.lock` and fails if `requirements.txt` resolves to different
 versions, so the deploy path is the one that gets tested. A separate job runs
 `pip-audit -r requirements.lock --strict`, so a known CVE in the pinned set fails
-the build instead of shipping.
+the build instead of shipping. Coverage is gated for the two modules a verdict is
+built from — `services/chain.py` and `services/analysis.py`, `--cov-fail-under=80`
+(currently 89%/91%) — so they cannot silently drift back to untested.
 
 Covers: Stars fulfillment idempotency · Stars↔USD conversion · USDT payment sessions · JWT auth flow · HMAC Telegram validation · graph expansion depth · deposit pool rotation · billing deductions · deposit claim attribution · shared HTTP client reuse · strict CSP (no inline handlers/scripts may return)
 

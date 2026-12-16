@@ -33,5 +33,8 @@ pytest-asyncio>=0.23
 
 # Test-only dependencies (kept here so `pytest` works after a plain install)
 pytest-timeout>=2.3,<3.0
+# CI enforces a coverage floor on the chain/analysis modules; without the plugin
+# installed the step fails with "unrecognized arguments: --cov".
+pytest-cov>=6.0,<8.0
 # WSGI adapter for hosts that cannot run ASGI (wsgi.py -> PythonAnywhere)
 a2wsgi>=1.10,<2.0

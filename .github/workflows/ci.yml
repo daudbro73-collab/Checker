@@ -240,6 +240,18 @@ jobs:
           set -o pipefail
           pytest tests/ -q --no-header -rs 2>&1 | tee pytest.log
 
+      # Coverage floor for the two modules a wallet verdict is built from. The
+      # rest of the codebase is measured but not gated: a global percentage
+      # hides which module actually lost its tests, and these two can drop from
+      # 84%/91% to 13%/11% while an overall number still looks respectable.
+      # Only the sqlite leg measures it — the same tests run on both engines.
+      - name: Coverage floor (chain + analysis)
+        if: matrix.db == 'sqlite'
+        run: |
+          pytest tests/ -q --no-header \
+            --cov=services.chain --cov=services.analysis \
+            --cov-report=term-missing --cov-fail-under=80
+
       # A skipped restore test means backups are unverified, which is the whole
       # point of this job leg. Fail rather than pass quietly.
       - name: Restore test must not be skipped
