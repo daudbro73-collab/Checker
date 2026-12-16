@@ -264,7 +264,9 @@ Checker/
 - JWT tokens (python-jose) with configurable expiry + refresh
 - Telegram `initData` validated via HMAC-SHA256 (bot token as key)
 - Bcrypt password hashing (passlib, rounds=12)
-- Rate limiting per real IP (SlowAPI + Cloudflare CF-Connecting-IP header)
+- Rate limiting per real IP (SlowAPI + Cloudflare CF-Connecting-IP header), with counters
+  in Redis so a limit means the same thing on every worker; if Redis is unreachable the
+  limiter falls back to per-process counters instead of failing requests
 - CORS restricted to explicit origin list
 - Security headers on every response (nosniff, frame options, referrer policy, HSTS in production)
 - Strict CSP without `'unsafe-inline'` in `script-src`: all page JavaScript is served from

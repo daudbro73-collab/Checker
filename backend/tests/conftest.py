@@ -57,4 +57,22 @@ def _schema():
             else:
                 conn.execute(text(f"TRUNCATE {quoted} RESTART IDENTITY CASCADE"))
 
+    # Rate-limit counters live in Redis now, where they outlive the process and
+    # the database reset. A second run — or a CI retry — would inherit the
+    # previous run's buckets and start returning 429 on endpoints the suite
+    # deliberately hammers. Clear them here for the same reason the tables are
+    # cleared. Deliberately not FLUSHDB: quota counters, caches and heartbeats
+    # share this database and other tests depend on them.
+    try:
+        from services.redis_client import get_redis
+
+        client = get_redis()
+        if client:
+            for pattern in ("LIMITS:*", "LIMITER:*"):
+                keys = list(client.scan_iter(match=pattern, count=500))
+                if keys:
+                    client.delete(*keys)
+    except Exception:
+        pass
+
     yield
