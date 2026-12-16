@@ -148,13 +148,22 @@ async def topup(
 
     verification = None
     matched_dest = None
+    last_result = None
     for dest in active:
         v = await ChainService.verify_tx(chain, tx_hash, dest)
+        last_result = v
         if v.get("verified"):
             verification = v
             matched_dest = dest
             break
     if not verification:
+        if last_result and last_result.get("unavailable"):
+            # The explorer answered nothing, so we cannot say the transfer is
+            # wrong — only that we could not look.
+            raise HTTPException(
+                status_code=503,
+                detail="Block explorer is unavailable right now. Nothing was charged, please retry in a minute.",
+            )
         raise HTTPException(status_code=400, detail="Verification failed: not to active deposit address")
 
     amount = float(verification.get("amount") or 0)

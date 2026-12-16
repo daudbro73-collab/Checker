@@ -212,6 +212,13 @@ async def confirm_payment(
     # Concurrent, not sequential: a confirm used to cost one explorer round-trip
     # per pool address, in series.
     matched = await ChainService.verify_tx_multi(chain, tx_hash, list(active_map.keys()))
+    if matched.get("unavailable"):
+        # Nothing was learned about this transaction. Retrying is the right
+        # advice; "not to an active deposit address" would be a lie.
+        raise HTTPException(
+            status_code=503,
+            detail="Block explorer is unavailable right now. Nothing was charged, please retry in a minute.",
+        )
     verification = matched if matched.get("verified") else None
     matched_dest = matched.get("destination")
     if verification is None:

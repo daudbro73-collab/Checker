@@ -92,6 +92,11 @@ class ChainService:
     async def _get_tron_txs_only(address: str, limit: int):
         base_url = "https://api.trongrid.io/v1/accounts"
         try:
+            # TronGrid returns `41...` hex, while `_get_tron_stats` and every
+            # sanctions/label row use base58. Without this the counterparties
+            # found by graph expansion could never match a label.
+            from services.graph import tron_hex_to_base58
+
             client = get_http_client()
             resp_txs = await client.get(f"{base_url}/{address}/transactions", params={"limit": limit}, timeout=8.0)
             graph_data = []
@@ -102,8 +107,8 @@ class ChainService:
                     contract = raw.get("contract", [{}])[0]
                     val_data = contract.get("parameter", {}).get("value", {})
                     amount = float(val_data.get("amount", 0)) / 1_000_000
-                    sender = val_data.get("owner_address")
-                    receiver = val_data.get("to_address")
+                    sender = tron_hex_to_base58(val_data.get("owner_address") or "")
+                    receiver = tron_hex_to_base58(val_data.get("to_address") or "")
                     if sender and receiver:
                         graph_data.append({
                             "source": sender,
@@ -111,6 +116,8 @@ class ChainService:
                             "value": amount,
                             "currency": "TRX",
                             "hash": tx_hash,
+                            # Milliseconds, same unit as `_get_tron_stats` emits.
+                            "timestamp": tx.get("block_timestamp"),
                         })
             return graph_data
         except Exception:
@@ -979,6 +986,16 @@ class ChainService:
                 return {**result, "destination": dest}
         if first_error is not None and all(isinstance(r, BaseException) for r in results):
             return {"verified": False, "error": f"Explorer unreachable: {first_error}"}
+        # The verifiers catch their own transport errors and flag them, so an
+        # outage does not reach here as an exception. If every probe failed to
+        # get an answer, say that instead of "your transaction did not match".
+        answers = [r for r in results if not isinstance(r, BaseException)]
+        if answers and all(r.get("unavailable") for r in answers):
+            return {
+                "verified": False,
+                "error": f"Explorer unreachable: {answers[0].get('error') or 'no answer'}",
+                "unavailable": True,
+            }
         return {"verified": False, "error": "No matching transfer to any active deposit address"}
 
     @staticmethod
@@ -1007,8 +1024,14 @@ class ChainService:
         try:
             client = get_http_client()
             resp = await client.get(url_events, timeout=8.0)
-            if resp.status_code != 200:
+            if resp.status_code == 404:
                 return {"verified": False, "error": "Tx events not found"}
+            if resp.status_code != 200:
+                return {
+                    "verified": False,
+                    "error": f"TronGrid unavailable (HTTP {resp.status_code})",
+                    "unavailable": True,
+                }
             # The memo lives on the transaction itself, not on the TRC-20
             # event: raw_data.data is hex-encoded free text.
             memo = await ChainService._tron_memo(client, tx_hash)
@@ -1042,7 +1065,7 @@ class ChainService:
                     }
             return {"verified": False, "error": "No matching official USDT transfer to payment address"}
         except Exception as e:
-            return {"verified": False, "error": str(e)}
+            return {"verified": False, "error": str(e), "unavailable": True}
 
     @staticmethod
     def _evm_calldata_text(tx: dict):
@@ -1077,8 +1100,15 @@ class ChainService:
         try:
             client = get_http_client()
             resp = await client.get(url, timeout=8.0)
-            if resp.status_code != 200:
+            if resp.status_code == 404:
                 return {"verified": False, "error": "Tx not found"}
+            if resp.status_code != 200:
+                # A 5xx/429 says nothing about the transaction itself.
+                return {
+                    "verified": False,
+                    "error": f"Explorer unavailable (HTTP {resp.status_code})",
+                    "unavailable": True,
+                }
             tx = resp.json()
 
             # Check tx timestamp freshness
@@ -1118,7 +1148,7 @@ class ChainService:
                         "memo": ChainService._evm_calldata_text(tx),
                     }
         except Exception as e:
-            return {"verified": False, "error": str(e)}
+            return {"verified": False, "error": str(e), "unavailable": True}
         return {"verified": False, "error": "No matching official USDT transfer found"}
 
     @staticmethod

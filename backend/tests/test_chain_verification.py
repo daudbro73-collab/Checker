@@ -336,14 +336,11 @@ async def test_verify_tx_multi_with_no_match_says_so(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_verify_tx_multi_swallows_explorer_errors_into_a_no_match(monkeypatch):
-    """Known rough edge, pinned so a change is visible.
+async def test_verify_tx_multi_reports_an_outage_as_an_outage(monkeypatch):
+    """A dead explorer must not be reported as "your transaction does not match".
 
-    `_verify_evm_tx` and `_verify_tron_tx` catch every exception themselves and
-    return `{"verified": False, "error": ...}`, so `gather` never sees an
-    exception and the "Explorer unreachable" branch of `verify_tx_multi` is
-    dead for these chains: an outage is reported to the user as "no matching
-    transfer". Safe in direction (nothing is credited), misleading in wording.
+    The verifiers catch their own transport errors, so `gather` sees dicts, not
+    exceptions. They mark those results `unavailable`, and the caller says so.
     """
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no route to host")
@@ -352,6 +349,46 @@ async def test_verify_tx_multi_swallows_explorer_errors_into_a_no_match(monkeypa
     result = await ChainService.verify_tx_multi("ETH", TX_HASH, [DEST, "0x" + "4" * 40])
 
     assert result["verified"] is False
+    assert result["unavailable"] is True
+    assert "Explorer unreachable" in result["error"]
+    assert "no route to host" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_verify_tx_multi_treats_server_errors_as_unavailable(monkeypatch):
+    route(monkeypatch, by_path({}, default=httpx.Response(503)))
+    result = await ChainService.verify_tx_multi("ETH", TX_HASH, [DEST, "0x" + "4" * 40])
+
+    assert result["unavailable"] is True
+    assert "503" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_verify_tx_multi_keeps_a_definitive_answer_over_a_dead_probe(monkeypatch):
+    """One probe failing does not turn a real "no match" into an outage."""
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ConnectError("first probe dies")
+        return ok(evm_payload(dest="0x" + "3" * 40))
+
+    route(monkeypatch, handler)
+    result = await ChainService.verify_tx_multi("ETH", TX_HASH, [DEST, "0x" + "4" * 40])
+
+    assert result["verified"] is False
+    assert "No matching transfer" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_verify_tx_multi_does_not_call_a_404_an_outage(monkeypatch):
+    """A transaction that does not exist is an answer, not a failure."""
+    route(monkeypatch, by_path({}, default=httpx.Response(404)))
+    result = await ChainService.verify_tx_multi("TRON", "b" * 64, [TRON_DEST, "T" + "5" * 33])
+
+    assert result["verified"] is False
+    assert "unavailable" not in result
     assert "No matching transfer" in result["error"]
 
 
@@ -374,24 +411,6 @@ async def test_verify_tx_multi_needs_at_least_one_destination():
         "verified": False, "error": "No candidate destinations",
     }
     assert (await ChainService.verify_tx_multi("ETH", TX_HASH, ["", None]))["error"] == "No candidate destinations"
-
-
-@pytest.mark.asyncio
-async def test_verify_tx_multi_mixed_outcomes_is_not_an_error(monkeypatch):
-    """One dead explorer must not mask a clean "no match" from the others."""
-    calls = {"n": 0}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls["n"] += 1
-        if calls["n"] == 1:
-            raise httpx.ConnectError("first probe dies")
-        return ok(evm_payload(dest="0x" + "3" * 40))
-
-    route(monkeypatch, handler)
-    result = await ChainService.verify_tx_multi("ETH", TX_HASH, [DEST, "0x" + "4" * 40])
-
-    assert result["verified"] is False
-    assert "No matching transfer" in result["error"]
 
 
 # ─────────────────────────── balances and inbound transfers ───────────────────────────
@@ -478,3 +497,97 @@ async def test_inbound_transfers_degrade_to_empty_on_failure(monkeypatch):
     route(monkeypatch, by_path({}, default=httpx.Response(503)))
     assert await ChainService.get_usdt_inbound_transfers("TRON", TRON_DEST) == []
     assert await ChainService.get_usdt_inbound_transfers("SOL", "SolAddr") == []
+
+
+# ─────────────────────────── what the client is told ───────────────────────────
+
+def _auth_headers(email: str) -> dict:
+    from fastapi.testclient import TestClient  # noqa: F401  (ensures the app deps are importable)
+    from database import SessionLocal, User
+    from services.auth import create_access_token, get_password_hash
+
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.email == email).first()
+        if user is None:
+            user = User(email=email, hashed_password=get_password_hash("password123"),
+                        balance=0.0, check_credits=0, is_admin=False, is_active=True)
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+        token = create_access_token({"sub": str(user.id)})
+    finally:
+        db.close()
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_confirm_payment_reports_an_outage_as_503_not_as_a_wrong_address(monkeypatch):
+    import main
+    from fastapi.testclient import TestClient
+    import routers.payments as payments_router
+
+    monkeypatch.setattr(payments_router, "_active_address_map",
+                        lambda db, chain: {"T" + "9" * 33: None})
+    async def unavailable(chain, tx, dests):
+        return {"verified": False, "unavailable": True, "error": "Explorer unreachable: ConnectError"}
+
+    monkeypatch.setattr(payments_router.ChainService, "verify_tx_multi", staticmethod(unavailable))
+
+    resp = TestClient(main.app).post(
+        "/payments/confirm",
+        json={"method": "crypto_usdt", "chain": "TRON", "tx_hash": "f" * 64},
+        headers=_auth_headers("outage-confirm@test.local"),
+    )
+
+    assert resp.status_code == 503
+    assert "retry" in resp.json()["detail"].lower()
+    assert "active deposit address" not in resp.json()["detail"]
+
+
+def test_confirm_payment_still_rejects_a_mismatch_with_400(monkeypatch):
+    import main
+    from fastapi.testclient import TestClient
+    import routers.payments as payments_router
+
+    monkeypatch.setattr(payments_router, "_active_address_map",
+                        lambda db, chain: {"T" + "9" * 33: None})
+    async def mismatch(chain, tx, dests):
+        return {"verified": False, "error": "No matching transfer to any active deposit address"}
+
+    monkeypatch.setattr(payments_router.ChainService, "verify_tx_multi", staticmethod(mismatch))
+
+    resp = TestClient(main.app).post(
+        "/payments/confirm",
+        json={"method": "crypto_usdt", "chain": "TRON", "tx_hash": "e" * 64},
+        headers=_auth_headers("mismatch-confirm@test.local"),
+    )
+
+    assert resp.status_code == 400
+    assert "not to an active deposit address" in resp.json()["detail"]
+
+
+def test_legacy_topup_reports_an_outage_as_503(monkeypatch):
+    import main
+    from fastapi.testclient import TestClient
+    import routers.account as account_router
+
+    import services.deposit_pool as deposit_pool
+
+    class _Slot:
+        address = "T" + "9" * 33
+
+    monkeypatch.setattr(deposit_pool, "get_active_addresses", lambda db, chain: [_Slot()])
+
+    async def unavailable(chain, tx, dest):
+        return {"verified": False, "error": "TronGrid unavailable (HTTP 503)", "unavailable": True}
+
+    monkeypatch.setattr(account_router.ChainService, "verify_tx", staticmethod(unavailable))
+
+    resp = TestClient(main.app).post(
+        "/auth/topup",
+        json={"chain": "TRON", "tx_hash": "d" * 64},
+        headers=_auth_headers("outage-topup@test.local"),
+    )
+
+    assert resp.status_code == 503
+    assert "retry" in resp.json()["detail"].lower()

@@ -675,16 +675,16 @@ async def test_evm_txs_only_returns_nothing_for_a_chain_without_provider():
 
 
 @pytest.mark.asyncio
-async def test_tron_txs_only_keeps_explorer_hex_addresses(monkeypatch):
-    """Known inconsistency, pinned so it is visible.
+async def test_tron_txs_only_converts_hex_to_base58(monkeypatch):
+    """Graph expansion must speak the same address format as the label tables.
 
-    `_get_tron_stats` converts TRON addresses to base58 (that is what sanctions
-    lists and RiskLabel rows contain), while this graph-expansion path returns
-    the raw `41...` hex form. Counterparties reached through graph expansion
-    therefore cannot match a base58 label.
+    TronGrid returns `41...` hex; sanctions lists and RiskLabel rows hold
+    base58. This path used to pass the hex through untouched, so counterparties
+    found by graph expansion could never match a label.
     """
     route(monkeypatch, by_path({"/transactions": ok({"data": [{
         "txID": "aa",
+        "block_timestamp": 1700000000000,
         "raw_data": {"contract": [{"type": "TransferContract", "parameter": {"value": {
             "owner_address": "41" + "1" * 40,
             "to_address": "41" + "2" * 40,
@@ -695,11 +695,12 @@ async def test_tron_txs_only_keeps_explorer_hex_addresses(monkeypatch):
     txs = await ChainService._get_tron_txs_only(TRON_ADDR, limit=10)
 
     assert txs == [{
-        "source": "41" + "1" * 40,
-        "target": "41" + "2" * 40,
+        "source": "TBXSw8fM4jpQkGc6zZjsVABFpVN7UvXPdV",
+        "target": "TD5gsCwxykWsLN9aPrq2TAfNjByuZKYp4E",
         "value": 2.0,
         "currency": "TRX",
         "hash": "aa",
+        "timestamp": 1700000000000,
     }]
 
 
