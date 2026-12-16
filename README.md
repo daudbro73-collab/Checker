@@ -298,7 +298,12 @@ versions, so the deploy path is the one that gets tested. A separate job runs
 `pip-audit -r requirements.lock --strict`, so a known CVE in the pinned set fails
 the build instead of shipping. Coverage is gated for the two modules a verdict is
 built from — `services/chain.py` and `services/analysis.py`, `--cov-fail-under=80`
-(currently 89%/91%) — so they cannot silently drift back to untested.
+(currently 89%/91%) — so they cannot silently drift back to untested. A third
+group of tests reads the deployment files themselves: every `COPY` in the
+Dockerfile resolves, ports agree between image, compose and healthcheck, compose
+commands and healthcheck scripts exist, `/health` really says 503 when the
+database is gone, and the image never trusts `X-Forwarded-For` from arbitrary
+peers (no docker daemon needed for any of it).
 
 Covers: Stars fulfillment idempotency · Stars↔USD conversion · USDT payment sessions · JWT auth flow · HMAC Telegram validation · graph expansion depth · deposit pool rotation · billing deductions · deposit claim attribution · shared HTTP client reuse · strict CSP (no inline handlers/scripts may return)
 

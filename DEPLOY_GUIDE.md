@@ -23,6 +23,11 @@
 - `TREASURY_ADDRESS_*` — чистые холодные кошельки для вывода средств
 - `DATABASE_URL` / `REDIS_URL` (compose задаёт сам)
 - `TRONGRID_API_KEY` (рекомендуется для TronGrid Pro)
+- `TRUSTED_PROXIES` — адреса, от которых принимается `X-Forwarded-For`. По умолчанию
+  `127.0.0.1,::1,172.16.0.0/12`: nginx с хоста заходит в контейнер с адреса
+  docker-моста (`172.17.0.1`), а не с loopback. Если перед приложением стоит свой
+  прокси или CDN — перечислите **его** диапазоны. `0.0.0.0/0` ставить нельзя:
+  тогда клиент подделает IP и получит свой лимит запросов на каждый запрос.
 
 ## 1. Покупка сервера (VPS)
 
@@ -131,6 +136,18 @@ server {
 
 Сохранить: `Ctrl+X` → `Y` → `Enter`
 
+> **Про реальный IP.** Nginx с хоста подключается к контейнеру через docker-мост,
+> поэтому TCP-пир — `172.17.0.1`, а не `127.0.0.1`. Приложение верит
+> `X-Forwarded-For` / `X-Real-IP` только от адресов из `TRUSTED_PROXIES`
+> (в `docker-compose.yml` по умолчанию `127.0.0.1,::1,172.16.0.0/12`).
+> Если список сузить до loopback, все запросы будут выглядеть как один клиент и
+> лимит «10 проверок в минуту на IP» превратится в 10 в минуту на весь сервис.
+> Проверить, что приложение видит свой список:
+>
+> ```bash
+> docker-compose exec aml-backend printenv TRUSTED_PROXIES
+> ```
+
 ```bash
 # Включаем сайт
 ln -s /etc/nginx/sites-available/aml /etc/nginx/sites-enabled/
@@ -177,4 +194,11 @@ docker-compose up -d --build
 
 # Статус
 docker ps
+
+# Здоровье (503 — база недоступна; "degraded" в теле — санкционные списки старше недели)
+curl -sS http://localhost:8000/health | head -c 400
+
+# Отдельные healthcheck'и воркера и бота (те же, что использует docker)
+docker-compose exec aml-worker python healthcheck_worker.py
+docker-compose exec aml-bot python healthcheck_bot.py
 ```
