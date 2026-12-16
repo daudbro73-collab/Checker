@@ -49,24 +49,13 @@ def _increment_user(db: Session, user_id: int, column: str, delta: float) -> Non
 
 
 def _within_referral_cap(db: Session, referrer: User, candidate: float) -> bool:
-    """Rolling 7-day cap on total referral bonuses paid to one referrer."""
-    from datetime import timedelta
-    from sqlalchemy import func
+    """Rolling 7-day cap on total referral bonuses paid to one referrer.
 
-    cap = settings.REFERRAL_MAX_BONUS_TOTAL
-    if cap <= 0:
-        return False
-    since = utcnow() - timedelta(days=7)
-    try:
-        total = db.query(func.coalesce(func.sum(Payment.amount), 0.0)).filter(
-            Payment.user_id == referrer.id,
-            Payment.status == "completed",
-            Payment.tx_hash.like("ref_bonus_%"),
-            Payment.created_at >= since,
-        ).scalar()
-    except Exception:
-        total = 0.0
-    return float(total or 0.0) + candidate <= cap
+    Delegates so the cap counts bonuses from every rail, not just crypto.
+    """
+    from services.billing import referral_bonus_allowed
+
+    return referral_bonus_allowed(db, referrer, candidate)
 
 
 async def verify_and_fulfill_crypto_payment(

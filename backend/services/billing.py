@@ -5,7 +5,7 @@ from typing import Optional
 from time_utils import utcnow
 
 from fastapi import HTTPException
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from config import get_settings
@@ -132,18 +132,39 @@ def refund_check(db: Session, user: User, method: str) -> None:
         )
 
 
+# A referral bonus is recorded as a Payment whose hash starts with one of these.
+# Crypto top-ups use ref_bonus_*, Telegram Stars use ref_stars_*. Three call sites
+# used to filter on "ref_bonus_%" alone, which made a Stars-paid bonus invisible
+# to the weekly cap and to the profile — and the Stars rail did not check the cap
+# at all, so the cap could be bypassed by paying with stars.
+REFERRAL_TX_PREFIXES = ("ref_bonus_", "ref_stars_")
+
+
+def referral_bonus_filter():
+    """SQL condition matching a referral bonus payment on any rail."""
+    return or_(*[Payment.tx_hash.like(f"{prefix}%") for prefix in REFERRAL_TX_PREFIXES])
+
+
 def _referral_bonus_total(db: Session, referrer: User, days: int = 7) -> float:
     since = utcnow() - timedelta(days=days)
     try:
         total = db.query(func.coalesce(func.sum(Payment.amount), 0.0)).filter(
             Payment.user_id == referrer.id,
             Payment.status == "completed",
-            Payment.tx_hash.like("ref_bonus_%"),
+            referral_bonus_filter(),
             Payment.created_at >= since,
         ).scalar()
         return float(total or 0.0)
     except Exception:
         return 0.0
+
+
+def referral_bonus_allowed(db: Session, referrer: User, amount: float, days: int = 7) -> bool:
+    """True when another `amount` would still fit under the rolling weekly cap."""
+    cap = settings.REFERRAL_MAX_BONUS_TOTAL
+    if cap <= 0:
+        return True
+    return _referral_bonus_total(db, referrer, days) + amount <= cap
 
 
 def apply_package(db: Session, user: User, package_id: str):
@@ -187,8 +208,7 @@ def grant_referral_check_bonus(db: Session, user: User, referrer: Optional[User]
     if bonus <= 0 or not referrer:
         return 0.0
 
-    cap = settings.REFERRAL_MAX_BONUS_TOTAL
-    if cap > 0 and _referral_bonus_total(db, referrer) + bonus > cap:
+    if not referral_bonus_allowed(db, referrer, bonus):
         return 0.0
 
     user.balance = add(user.balance, bonus)

@@ -234,10 +234,12 @@ async def telegram_auth(
 @router.get("/me", response_model=UserOut)
 def read_users_me(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     count = db.query(User).filter(User.referrer_id == current_user.id).count()
+    from services.billing import referral_bonus_filter
+
     referral_earnings = round(float(db.query(func.coalesce(func.sum(Payment.amount), 0.0)).filter(
         Payment.user_id == current_user.id,
         Payment.status == "completed",
-        Payment.tx_hash.like("ref_bonus_%"),
+        referral_bonus_filter(),
     ).scalar() or 0), 4)
     return {
         "id": current_user.id,
