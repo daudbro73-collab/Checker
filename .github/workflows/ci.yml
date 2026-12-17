@@ -259,7 +259,7 @@ jobs:
             --cov=services.payments.stars \
             --cov=main --cov=services.redis_client \
             --cov=worker --cov=services.monitor_worker \
-            --cov=services.treasury_worker \
+            --cov=services.treasury_worker --cov=scripts.backup_db \
             --cov-report=term-missing --cov-fail-under=80
 
       # A skipped restore test means backups are unverified, which is the whole

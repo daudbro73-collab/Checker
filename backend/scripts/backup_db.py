@@ -32,6 +32,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -44,9 +45,31 @@ if str(BACKEND) not in sys.path:
 #: Prefix of every file this writes, used by --keep for retention.
 PREFIX = "checker-"
 
+#: Hard ceiling for pg_dump. Without one, a dump blocked on a locked table waits
+#: forever, cron never sees a failure, and the oldest good backup silently ages
+#: out of the retention window.
+DUMP_TIMEOUT_SECONDS = int(os.getenv("BACKUP_DUMP_TIMEOUT_SECONDS", "1800"))
+VERIFY_TIMEOUT_SECONDS = int(os.getenv("BACKUP_VERIFY_TIMEOUT_SECONDS", "300"))
+
 
 def _timestamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+
+
+def _target_path(out_dir: Path, suffix: str) -> Path:
+    """A free filename for this backup.
+
+    The timestamp only has second resolution, so a second run within the same
+    second silently overwrote the first backup — and `--keep` then counted one
+    file where there had been two.
+    """
+    base = f"{PREFIX}{_timestamp()}"
+    candidate = out_dir / f"{base}{suffix}"
+    counter = 1
+    while candidate.exists():
+        candidate = out_dir / f"{base}-{counter}{suffix}"
+        counter += 1
+    return candidate
 
 
 def _database_url() -> str:
@@ -77,16 +100,6 @@ def _pg_tool(name: str) -> str | None:
     return str(candidates[-1]) if candidates else None
 
 
-def _pg_client_version(binary: str) -> str | None:
-    try:
-        out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    # "pg_dump (PostgreSQL) 16.2"
-    parts = out.stdout.strip().split()
-    return parts[-1] if parts else None
-
-
 def backup_sqlite(url, out_dir: Path) -> Path:
     """Consistent copy of a SQLite database, then verified by reopening it."""
     path = url.database
@@ -96,9 +109,11 @@ def backup_sqlite(url, out_dir: Path) -> Path:
     if not source.exists():
         raise RuntimeError(f"database file not found: {source}")
 
-    target = out_dir / f"{PREFIX}{_timestamp()}.sqlite"
+    target = _target_path(out_dir, ".sqlite")
     # backup() copies a consistent snapshot even while the app is writing.
-    with sqlite3.connect(str(source)) as src, sqlite3.connect(str(target)) as dst:
+    # closing() rather than `with connection:` — the connection context manager
+    # ends the transaction, it does not close the file handle.
+    with closing(sqlite3.connect(str(source))) as src, closing(sqlite3.connect(str(target))) as dst:
         src.backup(dst)
 
     verify_sqlite(target)
@@ -106,7 +121,7 @@ def backup_sqlite(url, out_dir: Path) -> Path:
 
 
 def verify_sqlite(path: Path) -> None:
-    with sqlite3.connect(str(path)) as conn:
+    with closing(sqlite3.connect(str(path))) as conn:
         result = conn.execute("PRAGMA integrity_check").fetchone()
         if not result or result[0] != "ok":
             raise RuntimeError(f"integrity check failed for {path}: {result}")
@@ -125,7 +140,7 @@ def backup_postgres(url, out_dir: Path) -> Path:
             "pg_dump not found. Install postgresql-client or set PG_DUMP_BIN."
         )
 
-    target = out_dir / f"{PREFIX}{_timestamp()}.dump"
+    target = _target_path(out_dir, ".dump")
     env = {**os.environ}
 
     args = [pg_dump, "--format=custom", "--no-owner", "--no-privileges",
@@ -153,7 +168,16 @@ def backup_postgres(url, out_dir: Path) -> Path:
     if url.database:
         args += ["--dbname", url.database]
 
-    result = subprocess.run(args, capture_output=True, text=True, env=env)
+    try:
+        result = subprocess.run(
+            args, capture_output=True, text=True, env=env, timeout=DUMP_TIMEOUT_SECONDS
+        )
+    except subprocess.TimeoutExpired:
+        target.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"pg_dump did not finish within {DUMP_TIMEOUT_SECONDS}s — "
+            "a lock or a stalled connection"
+        )
     if result.returncode != 0:
         target.unlink(missing_ok=True)
         raise RuntimeError(f"pg_dump failed: {result.stderr.strip()[:500]}")
@@ -167,8 +191,12 @@ def verify_postgres(path: Path) -> None:
     pg_restore = _pg_tool("pg_restore")
     if not pg_restore:
         raise RuntimeError("pg_restore not found, cannot verify the dump")
-    result = subprocess.run([pg_restore, "--list", str(path)],
-                            capture_output=True, text=True)
+    try:
+        result = subprocess.run([pg_restore, "--list", str(path)],
+                                capture_output=True, text=True,
+                                timeout=VERIFY_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"pg_restore --list did not finish within {VERIFY_TIMEOUT_SECONDS}s")
     if result.returncode != 0:
         raise RuntimeError(f"dump is unreadable: {result.stderr.strip()[:300]}")
     if "TABLE DATA" not in result.stdout:

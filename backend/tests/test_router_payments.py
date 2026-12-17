@@ -415,3 +415,139 @@ def test_webhook_rejects_unknown_providers(monkeypatch):
     _production(monkeypatch, False)
 
     assert API.post("/payments/webhook/paypal", json={}).status_code == 404
+
+
+# ─────────────────────── admin pool controls ───────────────────────
+
+def test_pool_screen_is_admin_only(user):
+    assert API.post("/payments/pool/screen",
+                    headers=http_support.auth_headers(user)).status_code == 403
+    assert API.post("/payments/pool/screen").status_code == 401
+
+
+def test_pool_screen_runs_the_treasury_job_for_an_admin(monkeypatch):
+    """The button an operator presses before a sweep must call the same code as
+    the scheduled job — not a second implementation."""
+    import services.treasury_worker as tw
+
+    calls = []
+
+    async def fake_screen():
+        calls.append(1)
+        return {"ok": True, "screened": 2, "sweep_ready": 1, "blocked": 1}
+
+    monkeypatch.setattr(tw, "run_daily_treasury_screen", fake_screen)
+    admin = http_support.make_user(email=f"{http_support.unique('adm')}@example.com", is_admin=True)
+
+    resp = API.post("/payments/pool/screen", headers=http_support.auth_headers(admin))
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["sweep_ready"] == 1
+    assert calls == [1]
+
+
+# ─────────────────────── amounts on checkout ───────────────────────
+
+def test_a_balance_top_up_uses_the_requested_amount(user, pool):
+    resp = API.post("/payments/create",
+                    json={"product": "balance", "amount_usd": 37.5, "chain": "TRON"},
+                    headers=http_support.auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    assert float(resp.json()["amount"]) == 37.5
+
+
+def test_a_balance_top_up_without_an_amount_uses_the_list_price(user, pool, monkeypatch):
+    import routers.payments as pay_mod
+
+    monkeypatch.setattr(pay_mod.settings, "PRICE_PER_CHECK", 3.25, raising=False)
+
+    resp = API.post("/payments/create",
+                    json={"product": "balance", "chain": "TRON"},
+                    headers=http_support.auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    assert float(resp.json()["amount"]) == 3.25
+
+
+def test_an_unknown_product_is_rejected_with_the_price_list(user, pool):
+    resp = API.post("/payments/create",
+                    json={"product": "time_machine", "chain": "TRON"},
+                    headers=http_support.auth_headers(user))
+
+    assert resp.status_code == 400
+    assert "time_machine" in resp.json()["detail"]
+
+
+# ─────────────────────── confirm: amount and unknown product ───────────────────────
+
+def test_a_transfer_of_zero_is_refused(user, pool, monkeypatch):
+    from database import SessionLocal
+    from services.deposit_claim import ensure_deposit_ref
+
+    db = SessionLocal()
+    try:
+        code = ensure_deposit_ref(db, user)
+    finally:
+        db.close()
+    _patch_verify(monkeypatch, _verified(amount=0.0, memo=code))
+
+    resp = _confirm(user, tx_hash=f"0x{http_support.unique('zero')}")
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "Invalid transfer amount"
+
+
+def test_an_unknown_product_skips_the_price_check_instead_of_crashing(user, pool, monkeypatch):
+    """price lookup raises KeyError for an unknown product; the confirm must not
+    turn that into a 500 before the fulfilment layer can answer."""
+    import services.payment_fulfill as fulfill_mod
+    from database import SessionLocal
+    from services.deposit_claim import ensure_deposit_ref
+
+    async def clean(address, chain):
+        return {"status": "pass", "reasons": [], "detail": {}}
+
+    monkeypatch.setattr(fulfill_mod, "screen_address", clean)
+    db = SessionLocal()
+    try:
+        code = ensure_deposit_ref(db, user)
+    finally:
+        db.close()
+    _patch_verify(monkeypatch, _verified(amount=50.0, memo=code))
+
+    resp = _confirm(user, tx_hash=f"0x{http_support.unique('odd')}", product="mystery_box")
+
+    assert resp.status_code != 500
+    assert resp.status_code in (200, 400, 402, 403)
+
+
+# ─────────────────────── webhook in production ───────────────────────
+
+def test_the_webhook_is_disabled_in_production_without_a_secret(monkeypatch):
+    _production(monkeypatch, True)
+    monkeypatch.delenv("WEBHOOK_SECRET", raising=False)
+
+    resp = API.post("/payments/webhook/sbp", json={"event": "paid"})
+
+    assert resp.status_code == 503
+    assert "not configured" in resp.json()["detail"]
+
+
+def test_the_webhook_demands_a_valid_signature_in_production(monkeypatch):
+    _production(monkeypatch, True)
+    monkeypatch.setenv("WEBHOOK_SECRET", "shhh")
+    raw = b'{"event":"paid"}'
+
+    bad = API.post("/payments/webhook/sbp", content=raw,
+                   headers={"X-Webhook-Signature": "0" * 64})
+    good = API.post("/payments/webhook/sbp", content=raw,
+                    headers={"X-Webhook-Signature": hashlib.sha256(raw + b"").hexdigest()})
+
+    assert bad.status_code == 401
+    assert good.status_code == 401  # signed with the wrong key
+
+    proper = hmac.new(b"shhh", raw, hashlib.sha256).hexdigest()
+    ok = API.post("/payments/webhook/sbp", content=raw, headers={"X-Webhook-Signature": proper})
+    assert ok.status_code == 200
+    assert ok.json()["provider"] == "sbp"
