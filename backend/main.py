@@ -32,7 +32,7 @@ from services.analysis import analyze_wallet, serialize_payload
 from services.billing import can_afford_check, charge_for_check, refund_check
 from services.address_validation import detect_input_kind
 from services.graph_expander import GraphExpanderService
-from services.redis_client import count_and_incr_daily, get_redis, peek_daily
+from services.redis_client import count_and_incr_daily, peek_daily, redis_ping
 from services.report_v2 import create_premium_pdf, compute_report_metadata
 from services.translations import get_trans, SUPPORTED_LANGS
 from rate_limit import limiter, get_real_client_ip
@@ -272,8 +272,9 @@ def health():
         status["status"] = "degraded"
         logging.getLogger("app").warning("health: database check failed: %s", e)
 
-    r = get_redis()
-    status["checks"]["redis"] = "ok" if r else "fallback_memory"
+    # A client object answers nothing once the server it pointed at is gone, so
+    # the report pings instead of trusting the cached handle.
+    status["checks"]["redis"] = "ok" if redis_ping() else "fallback_memory"
 
     status["chains"] = sorted(ALLOWED_CHAINS)
     status["price_per_check"] = settings.PRICE_PER_CHECK

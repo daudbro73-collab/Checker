@@ -128,7 +128,7 @@ def test_a_dead_database_is_a_503_without_leaking_the_cause(monkeypatch):
 
 def test_redis_fallback_is_reported_not_hidden(monkeypatch):
     """Redis is optional by design; the report must still say it is missing."""
-    monkeypatch.setattr(main, "get_redis", lambda: None)
+    monkeypatch.setattr(main, "redis_ping", lambda: False)
 
     response = TestClient(main.app).get("/health")
 

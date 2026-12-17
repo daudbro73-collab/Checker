@@ -1,4 +1,5 @@
 """Redis client with in-memory fallback for local/dev."""
+import os
 import time
 from collections import defaultdict
 from typing import Optional, Any
@@ -8,15 +9,41 @@ from config import get_settings
 _memory_store: dict[str, list] = defaultdict(list)
 _cache: dict[str, tuple] = {}  # key -> (value, expires_at)
 _redis = None
-_redis_failed = False
+#: When Redis is unreachable we retry after this many seconds instead of giving
+#: up for the lifetime of the process. The old behaviour set a permanent flag:
+#: a Redis that was down for one second at boot (or restarted at 3am) left the
+#: API in per-process memory mode forever — rate limits stopped being shared
+#: between workers, heartbeats became invisible to the healthcheck, and nothing
+#: said so.
+_redis_retry_at = 0.0
+REDIS_RETRY_SECONDS = float(os.getenv("REDIS_RETRY_SECONDS", "30"))
+
+
+def _mark_redis_down() -> None:
+    """Forget the client after a failed operation so the next call reconnects."""
+    global _redis, _redis_retry_at
+    if _redis is not None:
+        try:
+            _redis.close()
+        except Exception:
+            pass
+    _redis = None
+    _redis_retry_at = time.time() + REDIS_RETRY_SECONDS
+
+
+def reset_redis_state() -> None:
+    """Drop the cached client (tests, and after a configuration change)."""
+    global _redis, _redis_retry_at
+    _redis = None
+    _redis_retry_at = 0.0
 
 
 def get_redis():
-    global _redis, _redis_failed
-    if _redis_failed:
-        return None
+    global _redis, _redis_retry_at
     if _redis is not None:
         return _redis
+    if time.time() < _redis_retry_at:
+        return None
     try:
         import redis
         settings = get_settings()
@@ -25,8 +52,24 @@ def get_redis():
         _redis = client
         return _redis
     except Exception:
-        _redis_failed = True
+        _redis_retry_at = time.time() + REDIS_RETRY_SECONDS
         return None
+
+
+def redis_ping() -> bool:
+    """Is Redis actually answering right now?
+
+    `get_redis()` alone is not enough for a health report: a client object can
+    outlive the server it points at.
+    """
+    r = get_redis()
+    if not r:
+        return False
+    try:
+        return bool(r.ping())
+    except Exception:
+        _mark_redis_down()
+        return False
 
 
 def cache_get(key: str) -> Optional[str]:
@@ -35,7 +78,7 @@ def cache_get(key: str) -> Optional[str]:
         try:
             return r.get(key)
         except Exception:
-            pass
+            _mark_redis_down()
     entry = _cache.get(key)
     if not entry:
         return None
@@ -53,7 +96,7 @@ def cache_set(key: str, value: str, ttl_seconds: int = 86400):
             r.setex(key, ttl_seconds, value)
             return
         except Exception:
-            pass
+            _mark_redis_down()
     _cache[key] = (value, time.time() + ttl_seconds)
 
 
@@ -63,7 +106,7 @@ def cache_delete(key: str) -> None:
         try:
             r.delete(key)
         except Exception:
-            pass
+            _mark_redis_down()
     _cache.pop(key, None)
 
 
@@ -81,7 +124,7 @@ def cache_delete_prefix(prefix: str) -> int:
                 r.delete(k)
                 removed += 1
         except Exception:
-            pass
+            _mark_redis_down()
     return removed
 
 
@@ -119,7 +162,7 @@ def count_and_incr_daily(bucket: str, limit: int) -> tuple[bool, int]:
             allowed, remaining = r.eval(_COUNT_AND_INCR_LUA, 1, key, int(limit))
             return bool(int(allowed)), int(remaining)
         except Exception:
-            pass
+            _mark_redis_down()
 
     # Memory fallback (24h window)
     now = time.time()
@@ -140,7 +183,7 @@ def peek_daily(bucket: str, limit: int) -> int:
             current = int(r.get(key) or 0)
             return max(0, limit - current)
         except Exception:
-            pass
+            _mark_redis_down()
     now = time.time()
     cutoff = now - 86400
     entries = [t for t in _memory_store.get(key, []) if t > cutoff]
@@ -175,21 +218,28 @@ def cache_json_set(key: str, data: Any, ttl_seconds: int = 120) -> None:
 
 
 def get_cached_or_compute(key: str, compute_fn, ttl_seconds: int = 120, is_async: bool = False):
-    """Fetch from cache or execute compute_fn and cache result."""
-    cached = cache_json_get(key)
-    if cached is not None:
-        return cached
-    # If not cached, compute
+    """Fetch from cache or execute compute_fn and cache result.
+
+    In async mode the return value is always awaitable. It used to be a
+    coroutine on a miss and the raw cached value on a hit, so `await` worked the
+    first time and raised TypeError on every call after that.
+    """
     if is_async:
         async def _run():
+            cached = cache_json_get(key)
+            if cached is not None:
+                return cached
             res = await compute_fn()
             if res is not None:
                 cache_json_set(key, res, ttl_seconds)
             return res
         return _run()
-    else:
-        res = compute_fn()
-        if res is not None:
-            cache_json_set(key, res, ttl_seconds)
-        return res
+
+    cached = cache_json_get(key)
+    if cached is not None:
+        return cached
+    res = compute_fn()
+    if res is not None:
+        cache_json_set(key, res, ttl_seconds)
+    return res
 
