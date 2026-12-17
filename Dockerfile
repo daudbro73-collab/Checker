@@ -1,7 +1,7 @@
 # ── Runtime image ────────────────────────────────────────────────────────────
 # Python 3.12 — the codebase uses PEP 604 unions (X | None) in annotations and
 # aiogram 3.x requires >=3.10, so 3.9 is NOT supported.
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
