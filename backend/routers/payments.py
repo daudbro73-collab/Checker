@@ -11,7 +11,11 @@ from database import Payment, User
 from dependencies import get_current_user, get_db
 from rate_limit import limiter
 from services.chain import ChainService
-from services.deposit_claim import ensure_deposit_ref, verify_claim_code
+from services.deposit_claim import (
+    claim_code_error_detail,
+    ensure_deposit_ref,
+    verify_claim_code,
+)
 from services.deposit_pool import assign_deposit_address, get_active_addresses, pool_status, sync_all_pools
 from services.payment_fulfill import PaymentRejected, verify_and_fulfill_crypto_payment
 from services.payments import get_provider, list_providers, product_catalog, product_price_usd
@@ -257,17 +261,7 @@ async def confirm_payment(
     # attacker from a wallet they did not control).
     memo = verification.get("memo")
     if not verify_claim_code(db, current_user, memo):
-        expected = ensure_deposit_ref(db, current_user)
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "This transfer cannot be credited to your account: the claim code "
-                f"{expected} was not found in the transaction memo/comment. "
-                "Crypto top-ups must include your personal code in the memo. "
-                "If you already sent it without the code, contact support with the "
-                "tx hash — the payment is not lost."
-            ),
-        )
+        raise HTTPException(status_code=400, detail=claim_code_error_detail(db, current_user))
 
     product = body.product or "balance"
     try:

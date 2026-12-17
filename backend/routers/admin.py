@@ -63,17 +63,32 @@ def admin_stats(
 
     # Money is stored as Float, so a SQL SUM of real amounts comes back as
     # 0.37000000000000005. Round at the boundary where it becomes user-visible.
-    revenue = round(float(db.query(func.coalesce(func.sum(Payment.amount), 0.0)).filter(
+    #
+    # Stars payments are stored with currency XTR and amount in stars; summing
+    # them together with USD made the dashboard report 50x the real revenue
+    # (500 stars showed up as $500 instead of $10).
+    usd_revenue = round(float(db.query(func.coalesce(func.sum(Payment.amount), 0.0)).filter(
         Payment.status == "completed",
+        Payment.currency != "XTR",
         ~Payment.tx_hash.like("ref_%"),
         ~Payment.tx_hash.like("api_key_%"),
     ).scalar() or 0), 4)
+    stars_sold = round(float(db.query(func.coalesce(func.sum(Payment.amount), 0.0)).filter(
+        Payment.status == "completed",
+        Payment.currency == "XTR",
+        ~Payment.tx_hash.like("ref_%"),
+    ).scalar() or 0), 4)
+
+    from services.payments.stars import stars_to_usd
 
     return {
         "users": total_users,
         "checks": total_checks,
         "completed_payments": completed_payments,
-        "revenue_usd": round(float(revenue or 0.0), 2),
+        "revenue_usd": round(float(usd_revenue), 2),
+        "revenue_stars": round(float(stars_sold), 2),
+        "revenue_stars_usd": stars_to_usd(stars_sold),
+        "revenue_total_usd": round(float(usd_revenue) + stars_to_usd(stars_sold), 2),
         "pending_reviews": pending_reviews,
         "open_disputes": open_disputes,
         "redis": "ok" if get_redis() else "fallback_memory",

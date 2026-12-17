@@ -5,6 +5,7 @@ Prefix: /auth  (same prefix — backward-compatible with existing clients)
 import hashlib
 import logging
 import secrets
+from datetime import timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -17,6 +18,8 @@ from database import ApiKey, CheckHistory, Dispute, Payment, User
 from dependencies import get_current_user, get_db
 from rate_limit import limiter
 from services.chain import ChainService
+from services.deposit_claim import claim_code_error_detail, verify_claim_code
+from time_utils import utcnow
 
 router = APIRouter(prefix="/auth", tags=["account"])
 settings = get_settings()
@@ -170,6 +173,23 @@ async def topup(
     if amount <= 0:
         raise HTTPException(status_code=400, detail="Invalid transfer amount")
 
+    # The same two gates /payments/confirm enforces. This legacy path had
+    # neither, so any authenticated user could submit a stranger's tx hash (they
+    # are public) and be credited for it — reproduced: $50 credited to an
+    # attacker from a wallet they did not control.
+    matched_row = active.get(matched_dest)
+    if matched_row and getattr(matched_row, "reserved_by_user_id", None):
+        res_until = getattr(matched_row, "reserved_until", None)
+        if matched_row.reserved_by_user_id != current_user.id and res_until \
+                and res_until > (utcnow() - timedelta(seconds=60)):
+            raise HTTPException(
+                status_code=403,
+                detail="Security alert: This deposit slot was reserved by another user. Front-running rejected.",
+            )
+
+    if not verify_claim_code(db, current_user, verification.get("memo")):
+        raise HTTPException(status_code=400, detail=claim_code_error_detail(db, current_user))
+
     product = payment.product or "balance"
     required = None
     if product in settings.PACKAGES:
@@ -195,6 +215,10 @@ async def topup(
 
     if product in settings.API_PLANS:
         raw_key = _issue_api_key(db, current_user, product)
+        # The fulfilment above already committed, but the key was only flushed.
+        # get_db() closes the session without committing, so the user was charged
+        # and handed a key that did not exist — a paying customer with a dead key.
+        db.commit()
         return {
             "status": "success",
             "new_balance": result["new_balance"],

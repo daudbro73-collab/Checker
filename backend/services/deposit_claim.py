@@ -106,3 +106,19 @@ def verify_claim_code(db: Session, user: User, memo: Optional[str]) -> bool:
     # Constant-time comparison: the code is not a secret in the cryptographic
     # sense, but timing-safe equality costs nothing here.
     return bool(found) and secrets.compare_digest(found, expected)
+
+
+def claim_code_error_detail(db: Session, user: User) -> str:
+    """The refusal a payer sees when the memo carried no claim code.
+
+    Shared by both credit paths so the explanation cannot drift: a payer who is
+    told "invalid" without being told what to do next usually sends money twice.
+    """
+    expected = ensure_deposit_ref(db, user)
+    return (
+        "This transfer cannot be credited to your account: the claim code "
+        f"{expected} was not found in the transaction memo/comment. "
+        "Crypto top-ups must include your personal code in the memo. "
+        "If you already sent it without the code, contact support with the "
+        "tx hash — the payment is not lost."
+    )
