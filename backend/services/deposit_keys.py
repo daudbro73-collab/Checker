@@ -28,6 +28,25 @@ def can_auto_generate() -> bool:
     return bool(settings.DEPOSIT_AUTO_GENERATE and settings.DEPOSIT_HD_MNEMONIC.strip())
 
 
+def _validate_mnemonic(mnemonic: str) -> None:
+    """Refuse a mnemonic that fails its BIP39 checksum.
+
+    Deriving from a typo produces a valid-looking tree nobody can ever restore
+    — the mistake only surfaces when someone tries to sweep funds sent to it.
+    """
+    try:
+        from mnemonic import Mnemonic  # type: ignore
+    except ImportError as e:
+        raise DepositKeyError(
+            "Install packages for HD: pip install tronpy mnemonic bip32"
+        ) from e
+    if not Mnemonic("english").check(mnemonic):
+        raise DepositKeyError(
+            "DEPOSIT_HD_MNEMONIC is not a valid BIP39 phrase (checksum failed) — "
+            "addresses derived from it could never be restored"
+        )
+
+
 def generate_next_address(chain: str, next_index: int) -> Optional[dict]:
     """
     Derive next deposit address from HD mnemonic.
@@ -43,6 +62,8 @@ def generate_next_address(chain: str, next_index: int) -> Optional[dict]:
         )
 
     mnemonic = settings.DEPOSIT_HD_MNEMONIC.strip()
+    if not isinstance(next_index, int) or next_index < 0:
+        raise DepositKeyError(f"Invalid HD index: {next_index!r}")
     if chain == "TRON":
         return _derive_tron(mnemonic, next_index)
     if chain == "ETH":
@@ -61,6 +82,7 @@ def _derive_tron(mnemonic: str, index: int) -> dict:
             "Install packages for HD: pip install tronpy mnemonic bip32"
         ) from e
 
+    _validate_mnemonic(mnemonic)
     seed = Mnemonic("english").to_seed(mnemonic)
     bip32 = BIP32.from_seed(seed)
     # m/44'/195'/0'/0/{index}
@@ -79,5 +101,10 @@ def _derive_eth(mnemonic: str, index: int) -> dict:
 
     Account.enable_unaudited_hdwallet_features()
     path = f"m/44'/60'/0'/0/{index}"
-    acct = Account.from_mnemonic(mnemonic, account_path=path)
+    try:
+        acct = Account.from_mnemonic(mnemonic, account_path=path)
+    except ValueError as e:
+        # eth-account validates the BIP39 checksum; a typo must stop here, not
+        # silently derive a tree nobody can restore.
+        raise DepositKeyError(f"Invalid BIP39 mnemonic: {e}") from e
     return {"address": acct.address, "index": index, "chain": "ETH", "path": path}

@@ -403,3 +403,31 @@ def test_serialize_payload_turns_datetimes_into_iso_strings():
     text = analysis.serialize_payload(payload)
 
     assert json.loads(text) == {"when": "2026-12-01T10:30:00", "amount": 12.5}
+
+
+# ─────────────── an unread sanctions list is not a passed check ───────────────
+
+def test_a_sanctions_lookup_that_failed_is_not_reported_as_clean():
+    """The checklist row used to say "Чисто" whenever the query itself failed —
+    the same answer an exchange reads to accept the deposit."""
+    out = verdict(sanctions={"is_sanctioned": False, "checked": False})
+
+    row = next(c for c in out["cex_profile"]["criteria"] if "Санкционные" in c["name"])
+    assert row["passed"] is False
+    assert "Не проверено" in row["note"]
+
+
+def test_a_sanctions_lookup_that_ran_and_found_nothing_is_a_pass():
+    out = verdict(sanctions={"is_sanctioned": False, "checked": True})
+
+    row = next(c for c in out["cex_profile"]["criteria"] if "Санкционные" in c["name"])
+    assert row["passed"] is True
+    assert row["note"] == "Чисто"
+
+
+def test_a_sanctions_hit_is_a_failure_whatever_the_checked_flag_says():
+    out = verdict(sanctions={"is_sanctioned": True, "checked": True, "source": "OFAC"})
+
+    row = next(c for c in out["cex_profile"]["criteria"] if "Санкционные" in c["name"])
+    assert row["passed"] is False
+    assert row["note"] == "Обнаружено совпадение"

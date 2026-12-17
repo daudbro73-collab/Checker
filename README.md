@@ -296,13 +296,13 @@ CI runs the same suite on every push via `.github/workflows/ci.yml`:
 `requirements.lock` and fails if `requirements.txt` resolves to different
 versions, so the deploy path is the one that gets tested. A separate job runs
 `pip-audit -r requirements.lock --strict`, so a known CVE in the pinned set fails
-the build instead of shipping. Coverage is gated for the twenty-two modules a verdict, a
+the build instead of shipping. Coverage is gated for the twenty-four modules a verdict, a
 deposit, a sweep decision or a backup is built from — `chain`, `analysis`, `deposit_pool`,
 `deposit_screening`, `graph`, `graph_expander`, `live_signals`, `billing`,
 `payments.stars`, `bot`, `redis_client`, `main`, the `worker` and its
-`monitor_worker`/`treasury_worker` jobs, `sync_worker`, `scripts.backup_db`, and the
+`monitor_worker`/`treasury_worker` jobs, `sync_worker`, `sanctions`, `deposit_keys`, `scripts.backup_db`, and the
 `auth`/`payments`/`monitors`/`account`/`admin`
-routers — `--cov-fail-under=80` (currently 80–100% each, 94.23% combined) — so they
+routers — `--cov-fail-under=80` (currently 94–100% each, 94.35% combined) — so they
 cannot silently drift back to untested. A third
 group of tests reads the deployment files themselves: every `COPY` in the
 Dockerfile resolves, ports agree between image, compose and healthcheck, compose

@@ -339,11 +339,23 @@ def _human_verdict(level: str, factors: list, sanctions: dict, live: dict, meta:
     if poison_attacks > 0:
         ru_why.insert(0, f"Внимание: обнаружена атака спуфинга адреса ({poison_attacks} попыток Address Poisoning в истории)")
 
+    # An unread sanctions database is not a clean address. This row used to say
+    # "Чисто" whenever the lookup simply failed — the same answer an exchange
+    # reads to decide whether to accept a deposit.
+    sanctions_checked = sanctions.get("checked") is not False
+    sanctions_hit = bool(sanctions.get("is_sanctioned"))
+    if sanctions_hit:
+        sanctions_note = "Обнаружено совпадение"
+    elif not sanctions_checked:
+        sanctions_note = "Не проверено: база санкций недоступна"
+    else:
+        sanctions_note = "Чисто"
+
     cex_criteria = [
         {
             "name": "Санкционные списки (OFAC / EU / UN)",
-            "passed": not bool(sanctions.get("is_sanctioned")),
-            "note": "Чисто" if not bool(sanctions.get("is_sanctioned")) else "Обнаружено совпадение",
+            "passed": sanctions_checked and not sanctions_hit,
+            "note": sanctions_note,
         },
         {
             "name": "Черный список смарт-контракта Tether USDT",
