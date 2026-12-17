@@ -591,3 +591,84 @@ def test_legacy_topup_reports_an_outage_as_503(monkeypatch):
 
     assert resp.status_code == 503
     assert "retry" in resp.json()["detail"].lower()
+
+
+# ──────────── "could not check" must be distinguishable from zero ────────────
+# The daily treasury screen decides whether money may be swept. It cannot do
+# that on an answer that reads "0.0" and "[]" both when the wallet is empty and
+# when the explorer never replied.
+
+@pytest.mark.asyncio
+async def test_balance_optional_is_none_when_tron_is_unavailable(monkeypatch):
+    async def fake_stats(address):
+        return {"error": "TronGrid unavailable"}
+
+    monkeypatch.setattr(ChainService, "_get_tron_stats", staticmethod(fake_stats))
+
+    assert await ChainService.get_usdt_balance_optional("TRON", TRON_DEST) is None
+    assert await ChainService.get_usdt_balance("TRON", TRON_DEST) == 0.0  # public API unchanged
+
+
+@pytest.mark.asyncio
+async def test_balance_optional_is_a_number_on_success(monkeypatch):
+    async def fake_stats(address):
+        return {"balance_usdt": 42.5}
+
+    monkeypatch.setattr(ChainService, "_get_tron_stats", staticmethod(fake_stats))
+
+    assert await ChainService.get_usdt_balance_optional("TRON", TRON_DEST) == 42.5
+
+
+@pytest.mark.asyncio
+async def test_balance_optional_is_none_when_the_provider_fails(monkeypatch):
+    route(monkeypatch, by_path({}, default=httpx.Response(500)))
+
+    assert await ChainService.get_usdt_balance_optional("ETH", DEST) is None
+
+
+@pytest.mark.asyncio
+async def test_balance_optional_distinguishes_zero_from_unknown(monkeypatch):
+    """An address that answers and holds no USDT is 0.0, not None."""
+    route(monkeypatch, by_path({"/token-balances": ok([])}))
+
+    assert await ChainService.get_usdt_balance_optional("ETH", DEST) == 0.0
+
+
+@pytest.mark.asyncio
+async def test_balance_optional_is_none_for_an_unsupported_chain():
+    assert await ChainService.get_usdt_balance_optional("DOGE", DEST) is None
+
+
+@pytest.mark.asyncio
+async def test_balance_optional_delegates_solana_and_keeps_errors(monkeypatch):
+    async def ok_stats(address):
+        return {"balance_usdt": 3.5}
+
+    monkeypatch.setattr(chain_mod.SolanaService, "get_wallet_stats", staticmethod(ok_stats))
+    assert await ChainService.get_usdt_balance_optional("SOL", "SolAddr") == 3.5
+
+    async def broken_stats(address):
+        return {"error": "rpc down"}
+
+    monkeypatch.setattr(chain_mod.SolanaService, "get_wallet_stats", staticmethod(broken_stats))
+    assert await ChainService.get_usdt_balance_optional("SOL", "SolAddr") is None
+
+
+@pytest.mark.asyncio
+async def test_inbound_optional_is_none_when_the_explorer_fails(monkeypatch):
+    route(monkeypatch, by_path({}, default=httpx.Response(503)))
+
+    assert await ChainService.get_usdt_inbound_transfers_optional("TRON", TRON_DEST) is None
+    assert await ChainService.get_usdt_inbound_transfers("TRON", TRON_DEST) == []  # unchanged
+
+
+@pytest.mark.asyncio
+async def test_inbound_optional_returns_an_empty_list_when_there_is_genuinely_nothing(monkeypatch):
+    route(monkeypatch, by_path({"/transactions/trc20": ok({"data": []})}))
+
+    assert await ChainService.get_usdt_inbound_transfers_optional("TRON", TRON_DEST) == []
+
+
+@pytest.mark.asyncio
+async def test_inbound_optional_is_none_for_an_unsupported_chain():
+    assert await ChainService.get_usdt_inbound_transfers_optional("SOL", "SolAddr") is None

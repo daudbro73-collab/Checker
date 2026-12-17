@@ -1153,16 +1153,32 @@ class ChainService:
 
     @staticmethod
     async def get_usdt_balance(chain: str, address: str) -> float:
+        """USDT balance, with 0.0 for "could not check".
+
+        Kept for callers that only need a number. The treasury screen must not
+        use it: it has to tell "empty wallet" from "explorer did not answer",
+        so it calls get_usdt_balance_optional() instead.
+        """
+        value = await ChainService.get_usdt_balance_optional(chain, address)
+        return 0.0 if value is None else value
+
+    @staticmethod
+    async def get_usdt_balance_optional(chain: str, address: str) -> Optional[float]:
+        """USDT balance, or None when it could not be determined.
+
+        None is not zero. A failed RPC call used to look like an empty wallet,
+        which is exactly the state a sweep job must never act on.
+        """
         chain = (chain or "").upper()
         if chain == "TRON":
             stats = await ChainService._get_tron_stats(address)
             if stats.get("error"):
-                return 0.0
+                return None
             return float(stats.get("balance_usdt") or 0)
         if chain in ("ETH", "BSC"):
             base_url = ChainService.BLOCKSCOUT.get(chain)
             if not base_url:
-                return 0.0
+                return None
             usdt_contracts = {
                 "ETH": "0xdac17f958d2ee523a2206206994597c13d831ec7",
                 "BSC": "0x55d398326f99059ff775485246999027b3197955",
@@ -1175,7 +1191,7 @@ class ChainService:
                     timeout=10.0,
                 )
                 if resp.status_code != 200:
-                    return 0.0
+                    return None
                 for item in resp.json() or []:
                     token = item.get("token") or {}
                     c_addr = (token.get("address") or "").lower()
@@ -1184,16 +1200,35 @@ class ChainService:
                         val = float(item.get("value") or 0) / (10 ** decimals)
                         return round(val, 2)
             except Exception:
-                return 0.0
-            return 0.0
+                return None
+            return 0.0  # answered fine, the wallet just holds no USDT
         if chain == "SOL":
             stats = await SolanaService.get_wallet_stats(address)
+            if stats.get("error"):
+                return None
             return float(stats.get("balance_usdt") or 0.0)
-        return 0.0
+        return None
 
     @staticmethod
     async def get_usdt_inbound_transfers(chain: str, address: str, limit: int = 50) -> list:
-        """Recent inbound USDT transfers to a deposit address (for daily treasury screen)."""
+        """Recent inbound USDT transfers; [] also means "could not read".
+
+        Prefer get_usdt_inbound_transfers_optional() anywhere the answer is used
+        to decide whether money may move.
+        """
+        transfers = await ChainService.get_usdt_inbound_transfers_optional(chain, address, limit)
+        return [] if transfers is None else transfers
+
+    @staticmethod
+    async def get_usdt_inbound_transfers_optional(
+        chain: str, address: str, limit: int = 50
+    ) -> Optional[list]:
+        """Recent inbound USDT transfers, or None when the explorer did not answer.
+
+        An unread transfer list rendered as [] made a failed lookup
+        indistinguishable from "nobody ever sent funds here", and the daily
+        treasury screen called that address clean and ready to sweep.
+        """
         chain = (chain or "").upper()
         inbound = []
         if chain == "TRON":
@@ -1207,7 +1242,7 @@ class ChainService:
                 client = get_http_client()
                 resp = await client.get(url, params=params, timeout=12.0)
                 if resp.status_code != 200:
-                    return []
+                    return None
                 for tx in resp.json().get("data") or []:
                     inbound.append({
                         "tx_hash": tx.get("transaction_id"),
@@ -1216,14 +1251,14 @@ class ChainService:
                         "timestamp": tx.get("block_timestamp"),
                     })
             except Exception:
-                return []
+                return None
             return inbound
 
         if chain == "ETH":
             base_url = ChainService.BLOCKSCOUT.get(chain)
             usdt = "0xdac17f958d2ee523a2206206994597c13d831ec7"
             if not base_url:
-                return []
+                return None
             try:
                 client = get_http_client()
                 resp = await client.get(
@@ -1232,7 +1267,7 @@ class ChainService:
                     timeout=12.0,
                 )
                 if resp.status_code != 200:
-                    return []
+                    return None
                 for tx in (resp.json().get("items") or [])[:limit]:
                     to_obj = tx.get("to") or {}
                     to_addr = to_obj.get("hash") if isinstance(to_obj, dict) else str(to_obj)
@@ -1250,5 +1285,6 @@ class ChainService:
                         "timestamp": tx.get("timestamp"),
                     })
             except Exception:
-                return []
-        return inbound
+                return None
+            return inbound
+        return None  # unsupported chain: we cannot tell, and that is not "empty"

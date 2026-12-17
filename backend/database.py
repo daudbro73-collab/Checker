@@ -125,8 +125,11 @@ class DepositSweepLog(Base):
     chain = Column(String)
     balance_usdt = Column(Numeric(18, 6), default=0, server_default="0")
     senders_json = Column(Text, nullable=True)
-    screening_result = Column(String)  # pass | quarantine
-    action = Column(String)  # sweep_ready | quarantined | no_balance | manual_sweep
+    # pass | review | unknown | quarantine — review/unknown both block a sweep
+    screening_result = Column(String)
+    # sweep_ready | quarantined | review | no_balance | manual_sweep |
+    # screening_unavailable | balance_unknown
+    action = Column(String)
     detail = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utcnow)
 

@@ -78,7 +78,12 @@ async def main():
         loop.add_signal_handler(sig, _handle_signal, sig.name)
 
     _beat()
-    await run_sync_once()
+    try:
+        await run_sync_once()
+    except Exception as e:
+        # A failed first sync used to take the whole worker down before any loop
+        # started: no heartbeat, restart loop, and the container flaps forever.
+        logger.warning(f"[sync] startup sync failed, continuing: {e}")
     _beat()
     try:
         await run_daily_treasury_screen()

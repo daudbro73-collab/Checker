@@ -112,7 +112,14 @@ async def run_monitor_pass(limit: int = 50) -> dict:
         )
         results = []
         for m in due:
-            results.append(await recheck_monitor(db, m))
+            # One broken row (or one explorer hiccup on a commit) used to abort
+            # the whole pass, so the monitors queued behind it never ran.
+            try:
+                results.append(await recheck_monitor(db, m))
+            except Exception as e:
+                db.rollback()
+                logger.warning("[monitor] monitor %s failed: %s", m.id, e)
+                results.append({"id": m.id, "error": str(e)})
         return {
             "ok": True,
             "checked": len(results),
