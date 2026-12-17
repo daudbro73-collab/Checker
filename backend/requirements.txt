@@ -32,7 +32,7 @@ pytest>=8.0
 pytest-asyncio>=0.23
 
 # Test-only dependencies (kept here so `pytest` works after a plain install)
-pytest-timeout>=2.3,<3.0
+pytest-timeout>=2.4.0,<3.0
 # CI enforces a coverage floor on the chain/analysis modules; without the plugin
 # installed the step fails with "unrecognized arguments: --cov".
 pytest-cov>=6.0,<8.0
