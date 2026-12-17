@@ -1,0 +1,21 @@
+[project]
+name = "aml-guard"
+version = "1.0.0"
+description = "AML Guard — crypto wallet AML risk scoring API"
+requires-python = ">=3.10,<3.13"
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+pythonpath = ["backend"]
+addopts = "-q --no-header"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+exclude = ["backend/.venv", "backend/scripts/legacy"]
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82"]  # syntax/runtime errors first, style later

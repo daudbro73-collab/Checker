@@ -1,0 +1,48 @@
+# Version control / CI
+.git
+.github
+.gitignore
+
+# Local env & secrets
+.env
+.env.*
+**/.env
+**/.dev_secret_key
+**/*.pem
+**/*.key
+
+# Python caches / venvs
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.venv/
+**/.venv/
+venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Local databases & artefacts
+*.db
+*.sqlite
+*.sqlite3
+**/*.db
+**/*.pdf
+**/*.tar.gz
+**/*.zip
+backend/aml_deploy.tar.gz
+
+# Docs / showcase not needed at runtime
+showcase/
+*.md
+!backend/README.md
+
+# Tests & dev scripts
+backend/tests/
+backend/test_*.py
+backend/analyze_*.py
+backend/check_*.py
+backend/auto_run.py
+backend/run_tunnel.py

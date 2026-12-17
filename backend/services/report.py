@@ -12,7 +12,7 @@ def create_pdf_report(filename, data):
     
     c.setFont("Helvetica", 12)
     c.drawString(50, height - 80, f"Generated for: {data['address']}")
-    c.drawString(50, height - 100, f"Date: 2024-05-23") # Mock date
+    c.drawString(50, height - 100, "Date: 2024-05-23")  # Mock date
     
     # Risk Score
     score = data['risk_score']

@@ -45,6 +45,13 @@ services:
       - DATABASE_URL=postgresql://aml:${POSTGRES_PASSWORD}@postgres:5432/aml
       - REDIS_URL=redis://redis:6379/0
       - ENVIRONMENT=production
+      # Only these peers may set X-Forwarded-For. Loopback is always trusted;
+      # 172.16.0.0/12 is where a host-side Nginx reaches the container from
+      # (docker's userland proxy connects from the bridge gateway, not from
+      # 127.0.0.1). Without it every request would look like it came from the
+      # proxy and "10 checks/minute per IP" would become 10/minute in total.
+      # Widen this only for proxies you actually run; never use 0.0.0.0/0.
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-127.0.0.1,::1,172.16.0.0/12}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -58,7 +65,7 @@ services:
     # NEVER use '*' — it allows IP spoofing via X-Forwarded-For.
     command: >
       sh -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000
-      --proxy-headers --forwarded-allow-ips='127.0.0.1'"
+      --proxy-headers --forwarded-allow-ips='127.0.0.1,172.16.0.0/12'"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s
@@ -72,6 +79,8 @@ services:
       dockerfile: Dockerfile
     container_name: aml-worker
     restart: always
+    # Real liveness: fails the healthcheck if the worker heartbeat is older than
+    # 5 minutes (see worker.py), so a dead worker shows up as unhealthy.
     command: ["python", "worker.py"]
     env_file:
       - .env
@@ -84,11 +93,17 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # The API container runs `alembic upgrade head` before uvicorn, so waiting
+      # for it to be healthy means the schema exists. The worker used to call
+      # create_all() itself, which raced the migration on a first deploy.
+      aml-backend:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import sys; sys.exit(0)"]
+      test: ["CMD", "python", "healthcheck_worker.py"]
       interval: 60s
       timeout: 10s
       retries: 3
+      start_period: 90s
 
   aml-bot:
     build:
@@ -101,14 +116,20 @@ services:
       - .env
     environment:
       - DATABASE_URL=postgresql://aml:${POSTGRES_PASSWORD}@postgres:5432/aml
+      # Shares Redis with the backend/worker so the heartbeat is visible to
+      # healthcheck_bot.py (and the bot's state is not siloed per container).
+      - REDIS_URL=redis://redis:6379/0
     depends_on:
       aml-backend:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import sys; sys.exit(0)"]
+      test: ["CMD", "python", "healthcheck_bot.py"]
       interval: 60s
       timeout: 10s
       retries: 3
+      start_period: 60s
 
 volumes:
   pgdata:

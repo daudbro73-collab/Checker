@@ -3,11 +3,14 @@ import asyncio
 import logging
 import re
 
+from datetime import datetime, timezone
+
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
 from config import get_settings
+from services.redis_client import cache_set
 
 logging.basicConfig(level=logging.INFO)
 settings = get_settings()
@@ -15,10 +18,9 @@ settings = get_settings()
 BOT_TOKEN = settings.BOT_TOKEN
 WEBAPP_URL = settings.WEBAPP_URL
 
-if not BOT_TOKEN:
-    raise SystemExit("BOT_TOKEN env var is required to run the bot")
-
-bot = Bot(token=BOT_TOKEN)
+# A bot without a token cannot poll, but importing this module must not explode:
+# tooling (coverage, scripts) imports it, and only `main()` actually needs a Bot.
+bot = Bot(token=BOT_TOKEN) if BOT_TOKEN else None
 dp = Dispatcher()
 
 ADDR_RE = re.compile(
@@ -162,18 +164,53 @@ async def process_successful_payment(message: types.Message):
 
         msg += "\nНажмите кнопку ниже, чтобы перейти к проверке кошелька:"
         await message.answer(msg, parse_mode="HTML", reply_markup=_open_app_kb())
-    except Exception as e:
-        logging.error("Error fulfilling Stars payment: %s", e)
+    except Exception:
+        # Nothing was written: the charge exists only in Telegram's ledger and in
+        # this log line, so the message must not claim the payment is "registered".
+        logging.exception("Error fulfilling Stars payment %s", telegram_charge_id)
         await message.answer(
-            f"⚠️ Ошибка при начислении: {e}\nПлатеж зафиксирован (ID: {telegram_charge_id})."
+            "⚠️ Не удалось начислить покупку: баланс не изменён, платёж не записан.\n"
+            f"Передайте поддержке ID платежа: <code>{telegram_charge_id}</code>",
+            parse_mode="HTML",
         )
     finally:
         db.close()
 
 
+BOT_HEARTBEAT_KEY = "bot:heartbeat"
+BOT_HEARTBEAT_TTL = 600
+
+
+def _beat() -> None:
+    """Liveness marker read by healthcheck_bot.py."""
+    try:
+        cache_set(BOT_HEARTBEAT_KEY, datetime.now(timezone.utc).isoformat(), ttl_seconds=BOT_HEARTBEAT_TTL)
+    except Exception:
+        logging.debug("bot heartbeat write failed", exc_info=True)
+
+
+async def heartbeat_loop(stop_event: asyncio.Event, interval: int = 60) -> None:
+    while not stop_event.is_set():
+        _beat()
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval)
+        except asyncio.TimeoutError:
+            pass
+
+
 async def main():
+    if bot is None:
+        raise SystemExit("BOT_TOKEN env var is required to run the bot")
     print("Bot started...")
-    await dp.start_polling(bot)
+    stop_event = asyncio.Event()
+    _beat()
+    beat_task = asyncio.create_task(heartbeat_loop(stop_event), name="bot_heartbeat")
+    try:
+        await dp.start_polling(bot)
+    finally:
+        stop_event.set()
+        beat_task.cancel()
+        await asyncio.gather(beat_task, return_exceptions=True)
 
 
 if __name__ == "__main__":

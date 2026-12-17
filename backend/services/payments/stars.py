@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 
 from config import get_settings
 from database import Payment, User
-from services.billing import apply_package
+from money import add
+from services.billing import apply_package, referral_bonus_allowed
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -69,7 +70,7 @@ def fulfill_stars_payment(
         credits_added = 1
         db.add(user)
     else:
-        user.balance = round((user.balance or 0) + amount_usd, 4)
+        user.balance = add(user.balance, amount_usd)
         db.add(user)
 
     # 3. Сохранение записи о платеже
@@ -90,9 +91,16 @@ def fulfill_stars_payment(
     if user.referrer_id:
         referrer = db.query(User).filter(User.id == user.referrer_id).first()
         if referrer and settings.REFERRER_BONUS_RATE > 0:
-            referrer_bonus = round(amount_usd * settings.REFERRER_BONUS_RATE, 2)
+            candidate = round(amount_usd * settings.REFERRER_BONUS_RATE, 2)
+            # The crypto rail has always been capped weekly; this one was not,
+            # so a referrer could exceed REFERRAL_MAX_BONUS_TOTAL by taking
+            # payment in Stars.
+            if candidate <= 0 or not referral_bonus_allowed(db, referrer, candidate):
+                logger.info("Stars referral bonus withheld for user %s (cap)", referrer.id)
+            else:
+                referrer_bonus = candidate
             if referrer_bonus > 0:
-                referrer.balance = round((referrer.balance or 0) + referrer_bonus, 4)
+                referrer.balance = add(referrer.balance, referrer_bonus)
                 db.add(referrer)
                 db.add(
                     Payment(

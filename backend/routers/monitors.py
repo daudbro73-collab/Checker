@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from config import get_settings
 from database import AddressMonitor, User
 from dependencies import get_current_user, get_db
+from services.address_validation import validate_address
 
 router = APIRouter(prefix="/auth", tags=["monitors"])
 settings = get_settings()
@@ -57,6 +58,16 @@ async def add_monitor(body: MonitorCreate, current_user: User = Depends(get_curr
         raise HTTPException(status_code=400, detail="Address required")
     if chain not in settings.ALLOWED_CHAINS:
         raise HTTPException(status_code=400, detail="Unsupported chain")
+
+    # Without this any string became a monitor: the worker then spent explorer
+    # calls re-analysing garbage, and EVM addresses differing only in case were
+    # stored twice, so one wallet produced two sets of Telegram alerts.
+    ok, normalised = validate_address(chain, address)
+    if not ok:
+        raise HTTPException(status_code=400, detail=normalised)
+    address = normalised if isinstance(normalised, str) else address
+    if chain in ("ETH", "BSC"):
+        address = address.lower()
 
     count = db.query(AddressMonitor).filter(
         AddressMonitor.user_id == current_user.id,

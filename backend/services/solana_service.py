@@ -8,7 +8,9 @@ Provides:
 """
 import logging
 import re
-from typing import Dict, Any, List, Optional, Tuple
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
+
 import httpx
 
 from services.solana_address import validate_solana_address
@@ -18,6 +20,9 @@ logger = logging.getLogger("aml.solana_service")
 # Official Solana SPL Stablecoin Mints
 USDT_SOL_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
 USDC_SOL_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+
+#: SPL Memo program — where a payer can leave free text (our claim code).
+MEMO_PROGRAM_ID = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
 TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 
 # Memo spam & phishing filter keywords
@@ -25,6 +30,16 @@ _SPAM_KEYWORDS = re.compile(
     r"(t\.me/|claim|airdrop|free\s*sol|free\s*usdt|bonus|gift|giveaway|reward|drainer|presale|whitelist|\.io|\.xyz|\.top|\.click)",
     re.IGNORECASE,
 )
+
+
+class SolanaRPCUnavailable(RuntimeError):
+    """No endpoint produced a JSON-RPC reply, so the call learned nothing.
+
+    A node answering `{"result": null}` for `getTransaction` means "no such
+    transaction" — that is an answer. Two endpoints timing out means we did not
+    look. Callers need the difference: one is "your transfer is not here", the
+    other is "try again in a minute".
+    """
 
 
 class SolanaService:
@@ -42,26 +57,55 @@ class SolanaService:
             "method": method,
             "params": params,
         }
+        answered = False
         for endpoint in cls.RPC_ENDPOINTS:
             try:
                 async with httpx.AsyncClient(timeout=timeout) as client:
                     resp = await client.post(endpoint, json=payload)
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        if "result" in data:
-                            return data["result"]
-                        if "error" in data:
-                            logger.warning("Solana RPC error from %s on %s: %s", endpoint, method, data["error"])
+                if resp.status_code != 200:
+                    logger.warning("Solana RPC HTTP %s from %s on %s", resp.status_code, endpoint, method)
+                    continue
+                data = resp.json()
             except Exception as e:
                 logger.debug("Solana RPC endpoint %s failed for %s: %s", endpoint, method, e)
                 continue
-        return None
+            if "result" in data:
+                # May legitimately be None (unknown signature / empty account).
+                return data["result"]
+            answered = True
+            if "error" in data:
+                logger.warning("Solana RPC error from %s on %s: %s", endpoint, method, data["error"])
+        if answered:
+            # The node replied, it just had no result to give: not an outage.
+            return None
+        raise SolanaRPCUnavailable(
+            f"no endpoint answered {method} ({len(cls.RPC_ENDPOINTS)} tried)"
+        )
 
     @classmethod
     async def get_wallet_stats(cls, address: str) -> Dict[str, Any]:
+        """Stats for an address, or an error payload if the RPC is down.
+
+        Returning zeros when nothing answered would describe a healthy empty
+        wallet that does not exist.
         """
-        Gathers comprehensive on-chain stats for a Solana address.
-        """
+        try:
+            return await cls._wallet_stats(address)
+        except SolanaRPCUnavailable as exc:
+            return {
+                "chain": "SOL",
+                "address": address,
+                "balance": 0.0,
+                "balance_native_symbol": "SOL",
+                "balance_usdt": 0.0,
+                "tx_count": 0,
+                "tx_list": [],
+                "error": str(exc),
+            }
+
+    @classmethod
+    async def _wallet_stats(cls, address: str) -> Dict[str, Any]:
+        """Gathers comprehensive on-chain stats for a Solana address."""
         ok, err = validate_solana_address(address)
         if not ok:
             return {
@@ -147,10 +191,15 @@ class SolanaService:
         enriched_count = 0
         for tx in tx_list[:5]:
             sig = tx["hash"]
-            tx_detail = await cls._rpc_call(
-                "getTransaction",
-                [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}]
-            )
+            try:
+                tx_detail = await cls._rpc_call(
+                    "getTransaction",
+                    [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}]
+                )
+            except SolanaRPCUnavailable as exc:
+                # Keep the signatures we already have; enrichment is optional.
+                logger.debug("Solana enrichment stopped on %s: %s", sig, exc)
+                break
             if tx_detail and isinstance(tx_detail, dict):
                 try:
                     meta = tx_detail.get("meta", {})
@@ -190,6 +239,27 @@ class SolanaService:
             "explorer_url": f"https://solscan.io/account/{address}",
         }
 
+    @staticmethod
+    def _extract_memo(msg: Dict[str, Any]) -> Optional[str]:
+        """Read the SPL Memo instruction's text, if the payer added one.
+
+        Solana memos are a separate instruction whose `parsed` is just the
+        string. jsonParsed encoding gives us that directly.
+        """
+        instructions = msg.get("instructions") or []
+        for ix in instructions:
+            if not isinstance(ix, dict):
+                continue
+            if ix.get("program") == "spl-memo" or ix.get("programId") == MEMO_PROGRAM_ID:
+                parsed = ix.get("parsed")
+                if isinstance(parsed, str):
+                    return parsed.strip() or None
+                if isinstance(parsed, dict):
+                    text = parsed.get("memo") or parsed.get("message")
+                    if isinstance(text, str) and text.strip():
+                        return text.strip()
+        return None
+
     @classmethod
     async def verify_tx(cls, signature: str, expected_dest: str) -> Dict[str, Any]:
         """
@@ -202,10 +272,13 @@ class SolanaService:
         if not signature or not expected_dest:
             return {"verified": False, "error": "Signature and expected destination required"}
 
-        tx_detail = await cls._rpc_call(
-            "getTransaction",
-            [signature, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}],
-        )
+        try:
+            tx_detail = await cls._rpc_call(
+                "getTransaction",
+                [signature, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}],
+            )
+        except SolanaRPCUnavailable as exc:
+            return {"verified": False, "error": str(exc), "unavailable": True}
         if not tx_detail or not isinstance(tx_detail, dict):
             return {"verified": False, "error": "Transaction not found on Solana"}
 
@@ -247,6 +320,7 @@ class SolanaService:
                         "amount": diff,
                         "currency": "USDT",
                         "sender": sender,
+                        "memo": cls._extract_memo(msg),
                     }
 
         # 2. Check parsed instructions (spl-token transfer / transferChecked)
@@ -274,6 +348,7 @@ class SolanaService:
                                     "amount": amt,
                                     "currency": "USDT",
                                     "sender": sender,
+                                    "memo": cls._extract_memo(msg),
                                 }
                         except Exception:
                             pass

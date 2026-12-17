@@ -2,11 +2,12 @@
 Тесты: атомарное списание баланса (защита от race condition) и тарифная сетка v2.
 """
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
+from money import money
 from services.billing import charge_for_check, can_afford_check, apply_package
 from config import get_settings
 
@@ -25,9 +26,16 @@ def _make_user(balance=0.0, check_credits=0, sub_active=False, free_check_used=T
 
 
 def _make_db(locked_user):
-    """Мок сессии: with_for_update().first() → locked_user."""
+    """Мок сессии: with_for_update().populate_existing().first() → locked_user.
+
+    populate_existing() mirrors charge_for_check(), which needs it to escape
+    the identity map — see the comment there. These are mock-based tests; the
+    Decimal paths they cannot reach are covered in test_regressions.py against
+    a real database.
+    """
     db = MagicMock()
-    db.query.return_value.filter.return_value.with_for_update.return_value.first.return_value = locked_user
+    chained = db.query.return_value.filter.return_value.with_for_update.return_value
+    chained.populate_existing.return_value.first.return_value = locked_user
     return db
 
 
@@ -87,7 +95,9 @@ class TestChargeForCheck:
         method = charge_for_check(db, user)
 
         assert method == "balance"
-        assert abs(locked.balance - price * 2) < 0.0001
+        # charge_for_check writes a Decimal now, so compare exactly instead of
+        # subtracting a float from it (which is a TypeError, not a near miss).
+        assert locked.balance == money(price * 3 - price)
 
     def test_raises_402_insufficient_balance(self):
         from fastapi import HTTPException
@@ -102,7 +112,8 @@ class TestChargeForCheck:
     def test_raises_404_if_user_not_found(self):
         from fastapi import HTTPException
         db = MagicMock()
-        db.query.return_value.filter.return_value.with_for_update.return_value.first.return_value = None
+        chained = db.query.return_value.filter.return_value.with_for_update.return_value
+        chained.populate_existing.return_value.first.return_value = None
         user = _make_user(free_check_used=True)
 
         with pytest.raises(HTTPException) as exc_info:
@@ -128,15 +139,30 @@ class TestPricingLadderV2:
         assert settings.PACKAGES["pack_20"]["checks"] == 20
 
     def test_apply_pack_10(self):
-        user = _make_user(check_credits=0)
-        db = MagicMock()
-        pack = apply_package(db, user, "pack_10")
-        assert pack["price"] == 7.0
-        assert user.check_credits == 10
+        """Uses a real session: the increment now happens in SQL, not in Python."""
+        from database import SessionLocal, User
+
+        db = SessionLocal()
+        user = User(username="pack10", email="pack10@example.io", hashed_password="x", check_credits=0)
+        db.add(user)
+        db.commit()
+        try:
+            pack = apply_package(db, user, "pack_10")
+            assert pack["price"] == 7.0
+            assert db.get(User, user.id).check_credits == 10
+        finally:
+            db.close()
 
     def test_apply_pack_20(self):
-        user = _make_user(check_credits=2)
-        db = MagicMock()
-        pack = apply_package(db, user, "pack_20")
-        assert pack["price"] == 10.0
-        assert user.check_credits == 22
+        from database import SessionLocal, User
+
+        db = SessionLocal()
+        user = User(username="pack20", email="pack20@example.io", hashed_password="x", check_credits=2)
+        db.add(user)
+        db.commit()
+        try:
+            pack = apply_package(db, user, "pack_20")
+            assert pack["price"] == 10.0
+            assert db.get(User, user.id).check_credits == 22
+        finally:
+            db.close()

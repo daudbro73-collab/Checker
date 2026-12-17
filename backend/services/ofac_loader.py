@@ -1,15 +1,14 @@
-import httpx
 import asyncio
-from sqlalchemy.orm import Session
 import sys
 import os
+from time_utils import utcnow
+from services.http_client import get_http_client
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 try:
-    from backend.database import SessionLocal, SanctionedAddress, engine, init_db
+    from backend.database import SessionLocal, SanctionedAddress, init_db
 except ImportError:
-    from database import SessionLocal, SanctionedAddress, engine, init_db
-import datetime
+    from database import SessionLocal, SanctionedAddress, init_db
 
 # Publicly maintained list of OFAC sanctioned addresses
 BASE_URL = "https://raw.githubusercontent.com/0xB10C/ofac-sanctioned-digital-currency-addresses/lists"
@@ -27,40 +26,40 @@ async def fetch_and_update_sanctions():
     db = SessionLocal()
     try:
         total_added = 0
-        async with httpx.AsyncClient() as client:
-            for asset in SUPPORTED_ASSETS:
-                url = f"{BASE_URL}/sanctioned_addresses_{asset}.json"
-                try:
-                    print(f"Fetching {asset} sanctions list from {url}...")
-                    resp = await client.get(url)
-                    if resp.status_code == 200:
-                        addresses = resp.json()
-                        count = 0
-                        for addr in addresses:
-                            # Normalize address
-                            normalized_addr = addr.lower()
+        client = get_http_client()
+        for asset in SUPPORTED_ASSETS:
+            url = f"{BASE_URL}/sanctioned_addresses_{asset}.json"
+            try:
+                print(f"Fetching {asset} sanctions list from {url}...")
+                resp = await client.get(url)
+                if resp.status_code == 200:
+                    addresses = resp.json()
+                    count = 0
+                    for addr in addresses:
+                        # Normalize address
+                        normalized_addr = addr.lower()
                             
-                            # Check if exists
-                            exists = db.query(SanctionedAddress).filter(SanctionedAddress.address == normalized_addr).first()
-                            if not exists:
-                                new_entry = SanctionedAddress(
-                                    address=normalized_addr,
-                                    currency=asset,
-                                    source="OFAC",
-                                    category="Sanctions",
-                                    entity_name="Specially Designated National (SDN)",
-                                    updated_at=datetime.datetime.utcnow()
-                                )
-                                db.add(new_entry)
-                                count += 1
+                        # Check if exists
+                        exists = db.query(SanctionedAddress).filter(SanctionedAddress.address == normalized_addr).first()
+                        if not exists:
+                            new_entry = SanctionedAddress(
+                                address=normalized_addr,
+                                currency=asset,
+                                source="OFAC",
+                                category="Sanctions",
+                                entity_name="Specially Designated National (SDN)",
+                                updated_at=utcnow()
+                            )
+                            db.add(new_entry)
+                            count += 1
                         
-                        db.commit()
-                        print(f"Added {count} new {asset} addresses.")
-                        total_added += count
-                    else:
-                        print(f"Failed to fetch {asset}: {resp.status_code}")
-                except Exception as e:
-                    print(f"Error processing {asset}: {e}")
+                    db.commit()
+                    print(f"Added {count} new {asset} addresses.")
+                    total_added += count
+                else:
+                    print(f"Failed to fetch {asset}: {resp.status_code}")
+            except Exception as e:
+                print(f"Error processing {asset}: {e}")
                     
         return {"status": "success", "added": total_added}
     finally:

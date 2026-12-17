@@ -6,15 +6,15 @@ Rechecks are free (product retention), not billed per check.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
+from time_utils import utcnow
 import logging
-from typing import Optional
 
-import httpx
 
 from config import get_settings
 from database import AddressMonitor, SessionLocal, User
 from services.analysis import analyze_wallet
+from services.http_client import get_http_client
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -25,13 +25,13 @@ async def _notify_telegram(telegram_id: int, text: str) -> bool:
         return False
     url = f"https://api.telegram.org/bot{settings.BOT_TOKEN}/sendMessage"
     try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(
-                url,
-                json={"chat_id": telegram_id, "text": text, "disable_web_page_preview": True},
-                timeout=10.0,
-            )
-            return resp.status_code == 200
+        client = get_http_client()
+        resp = await client.post(
+            url,
+            json={"chat_id": telegram_id, "text": text, "disable_web_page_preview": True},
+            timeout=10.0,
+        )
+        return resp.status_code == 200
     except Exception as e:
         logger.warning("[monitor] telegram notify failed: %s", e)
         return False
@@ -60,7 +60,7 @@ async def recheck_monitor(db, monitor: AddressMonitor) -> dict:
 
     monitor.last_score = score
     monitor.last_level = level
-    monitor.last_checked_at = datetime.utcnow()
+    monitor.last_checked_at = utcnow()
     db.add(monitor)
     db.commit()
 
@@ -99,7 +99,7 @@ async def run_monitor_pass(limit: int = 50) -> dict:
     """Recheck monitors that are due (never checked or older than interval)."""
     db = SessionLocal()
     try:
-        cutoff = datetime.utcnow() - timedelta(seconds=settings.MONITOR_RECHECK_INTERVAL_SECONDS)
+        cutoff = utcnow() - timedelta(seconds=settings.MONITOR_RECHECK_INTERVAL_SECONDS)
         due = (
             db.query(AddressMonitor)
             .filter(AddressMonitor.active == True)
@@ -112,7 +112,14 @@ async def run_monitor_pass(limit: int = 50) -> dict:
         )
         results = []
         for m in due:
-            results.append(await recheck_monitor(db, m))
+            # One broken row (or one explorer hiccup on a commit) used to abort
+            # the whole pass, so the monitors queued behind it never ran.
+            try:
+                results.append(await recheck_monitor(db, m))
+            except Exception as e:
+                db.rollback()
+                logger.warning("[monitor] monitor %s failed: %s", m.id, e)
+                results.append({"id": m.id, "error": str(e)})
         return {
             "ok": True,
             "checked": len(results),

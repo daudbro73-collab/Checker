@@ -1,6 +1,6 @@
 import os
-from datetime import datetime
 from pathlib import Path
+from time_utils import utcnow
 
 # Load .env before engine creation
 _env = Path(__file__).resolve().parent / ".env"
@@ -16,9 +16,9 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
-    Float,
     ForeignKey,
     Integer,
+    Numeric,
     String,
     Text,
     create_engine,
@@ -41,18 +41,23 @@ class User(Base):
     username = Column(String, nullable=True)
     email = Column(String, unique=True, index=True, nullable=True)
     hashed_password = Column(String, nullable=True)
-    balance = Column(Float, default=0.0)
+    balance = Column(Numeric(18, 6), default=0, server_default="0")
     check_credits = Column(Integer, default=0)  # prepaid package checks
     is_admin = Column(Boolean, default=False)
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     referral_code = Column(String, unique=True, index=True, nullable=True)
+    # Per-user reference that the payer MUST put in the transaction memo/comment.
+    # Without it, /payments/confirm could only prove "this tx hit one of our
+    # addresses" — not "this tx is yours" — so anyone holding a public tx hash
+    # could claim someone else's deposit.
+    deposit_ref = Column(String(16), unique=True, index=True, nullable=True)
     referrer_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     subscription_expires_at = Column(DateTime, nullable=True)
     subscription_checks_left = Column(Integer, default=0)
     free_check_used = Column(Boolean, default=False)
 
-    payments = relationship("Payment", back_populates="user")
+    payments = relationship("Payment", back_populates="user", foreign_keys="Payment.user_id")
     checks = relationship("CheckHistory", back_populates="user")
     referrals = relationship("User", backref=backref("referrer", remote_side=[id]))
     api_keys = relationship("ApiKey", back_populates="user")
@@ -64,7 +69,7 @@ class Payment(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"))
-    amount = Column(Float)
+    amount = Column(Numeric(18, 6))
     currency = Column(String, default="USDT")
     status = Column(String, default="pending")
     tx_hash = Column(String, unique=True, index=True, nullable=True)
@@ -73,9 +78,17 @@ class Payment(Base):
     sender_address = Column(String, nullable=True)
     screening_status = Column(String, nullable=True)  # pass | review | reject | pending
     screening_detail = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    # Manual-review audit trail: a financial decision must be attributable.
+    # Before this, the reviewing admin was only echoed in the HTTP response and
+    # lost, so "who approved this $500 payment, when, and why" was unanswerable.
+    reviewed_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    review_note = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
 
-    user = relationship("User", back_populates="payments")
+    # foreign_keys is required: reviewed_by is a second FK to users, so SQLAlchemy
+    # cannot otherwise tell which one identifies the payment's owner.
+    user = relationship("User", back_populates="payments", foreign_keys=[user_id])
     deposit_address = relationship("DepositAddress", back_populates="payments")
 
 
@@ -88,7 +101,7 @@ class DepositAddress(Base):
     chain = Column(String, index=True)  # TRON | ETH
     status = Column(String, default="standby", index=True)  # active | standby | quarantine | retired
     slot = Column(Integer, nullable=True)  # 1..N for active slots
-    balance_usdt = Column(Float, default=0.0)
+    balance_usdt = Column(Numeric(18, 6), default=0, server_default="0")
     reserved_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     reserved_until = Column(DateTime, nullable=True)
     last_assigned_at = Column(DateTime, nullable=True)
@@ -96,8 +109,8 @@ class DepositAddress(Base):
     last_sweep_at = Column(DateTime, nullable=True)
     quarantine_reason = Column(Text, nullable=True)
     quarantined_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     payments = relationship("Payment", back_populates="deposit_address")
     sweep_logs = relationship("DepositSweepLog", back_populates="deposit_address")
@@ -110,12 +123,15 @@ class DepositSweepLog(Base):
     id = Column(Integer, primary_key=True, index=True)
     deposit_address_id = Column(Integer, ForeignKey("deposit_addresses.id"))
     chain = Column(String)
-    balance_usdt = Column(Float, default=0.0)
+    balance_usdt = Column(Numeric(18, 6), default=0, server_default="0")
     senders_json = Column(Text, nullable=True)
-    screening_result = Column(String)  # pass | quarantine
-    action = Column(String)  # sweep_ready | quarantined | no_balance | manual_sweep
+    # pass | review | unknown | quarantine — review/unknown both block a sweep
+    screening_result = Column(String)
+    # sweep_ready | quarantined | review | no_balance | manual_sweep |
+    # screening_unavailable | balance_unknown
+    action = Column(String)
     detail = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     deposit_address = relationship("DepositAddress", back_populates="sweep_logs")
 
@@ -136,7 +152,7 @@ class CheckHistory(Base):
     share_expires_at = Column(DateTime, nullable=True)
     report_id = Column(String, unique=True, index=True, nullable=True)
     sha256_hash = Column(String, index=True, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     user = relationship("User", back_populates="checks")
 
@@ -151,7 +167,7 @@ class SanctionedAddress(Base):
     entity_name = Column(String, nullable=True)
     source_url = Column(String, nullable=True)
     listed_at = Column(DateTime, nullable=True)
-    updated_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=utcnow)
 
 
 class RiskLabel(Base):
@@ -166,7 +182,7 @@ class RiskLabel(Base):
     label = Column(String, nullable=True)
     confidence = Column(String, default="medium")  # high/medium/low
     source_url = Column(String, nullable=True)
-    updated_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=utcnow)
 
 
 class ListSnapshot(Base):
@@ -177,7 +193,7 @@ class ListSnapshot(Base):
     source = Column(String, index=True)
     version = Column(String)
     record_count = Column(Integer, default=0)
-    synced_at = Column(DateTime, default=datetime.utcnow)
+    synced_at = Column(DateTime, default=utcnow)
     notes = Column(Text, nullable=True)
 
 
@@ -191,7 +207,10 @@ class Dispute(Base):
     chain = Column(String)
     message = Column(Text)
     status = Column(String, default="open")  # open, reviewing, resolved
-    created_at = Column(DateTime, default=datetime.utcnow)
+    resolved_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    resolved_at = Column(DateTime, nullable=True)
+    resolution_note = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
 
 
 class AddressMonitor(Base):
@@ -207,7 +226,7 @@ class AddressMonitor(Base):
     last_checked_at = Column(DateTime, nullable=True)
     notify_telegram = Column(Boolean, default=True)
     active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     user = relationship("User", back_populates="monitors")
 
@@ -222,8 +241,9 @@ class ApiKey(Base):
     plan = Column(String, default="api_starter")
     quota_monthly = Column(Integer, default=500)
     used_this_month = Column(Integer, default=0)
+    quota_period_start = Column(DateTime, default=utcnow)
     active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     user = relationship("User", back_populates="api_keys")
 
@@ -232,7 +252,6 @@ def _migrate_sqlite_columns():
     """Add new columns to existing SQLite tables without Alembic."""
     if not DATABASE_URL.startswith("sqlite"):
         return
-    import sqlalchemy as sa
     from sqlalchemy import inspect, text
 
     new_payment_cols = {
@@ -252,6 +271,9 @@ def _migrate_sqlite_columns():
     new_deposit_cols = {
         "reserved_by_user_id": "INTEGER",
         "reserved_until": "DATETIME",
+    }
+    new_api_key_cols = {
+        "quota_period_start": "DATETIME",
     }
     with engine.connect() as conn:
         insp = inspect(engine)
@@ -275,6 +297,11 @@ def _migrate_sqlite_columns():
             for col, typ in new_deposit_cols.items():
                 if col not in existing:
                     conn.execute(text(f"ALTER TABLE deposit_addresses ADD COLUMN {col} {typ}"))
+        if "api_keys" in insp.get_table_names():
+            existing = {c["name"] for c in insp.get_columns("api_keys")}
+            for col, typ in new_api_key_cols.items():
+                if col not in existing:
+                    conn.execute(text(f"ALTER TABLE api_keys ADD COLUMN {col} {typ}"))
         conn.commit()
 
 

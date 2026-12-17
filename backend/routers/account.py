@@ -5,17 +5,21 @@ Prefix: /auth  (same prefix — backward-compatible with existing clients)
 import hashlib
 import logging
 import secrets
+from datetime import timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from config import get_settings
+from money import subtract
 from database import ApiKey, CheckHistory, Dispute, Payment, User
 from dependencies import get_current_user, get_db
-from services.billing import apply_package
+from rate_limit import limiter
 from services.chain import ChainService
+from services.deposit_claim import claim_code_error_detail, verify_claim_code
+from time_utils import utcnow
 
 router = APIRouter(prefix="/auth", tags=["account"])
 settings = get_settings()
@@ -52,7 +56,7 @@ def _issue_api_key(db: Session, user: User, plan: str) -> str:
         used_this_month=0,
         active=True,
     ))
-    db.commit()
+    db.flush()
     return raw
 
 
@@ -118,7 +122,9 @@ def payment_config(db: Session = Depends(get_db)):
 
 
 @router.post("/topup")
+@limiter.limit(settings.RATE_LIMIT_PAYMENT)
 async def topup(
+    request: Request,
     payment: PaymentCreate,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -145,18 +151,44 @@ async def topup(
 
     verification = None
     matched_dest = None
+    last_result = None
     for dest in active:
         v = await ChainService.verify_tx(chain, tx_hash, dest)
+        last_result = v
         if v.get("verified"):
             verification = v
             matched_dest = dest
             break
     if not verification:
+        if last_result and last_result.get("unavailable"):
+            # The explorer answered nothing, so we cannot say the transfer is
+            # wrong — only that we could not look.
+            raise HTTPException(
+                status_code=503,
+                detail="Block explorer is unavailable right now. Nothing was charged, please retry in a minute.",
+            )
         raise HTTPException(status_code=400, detail="Verification failed: not to active deposit address")
 
     amount = float(verification.get("amount") or 0)
     if amount <= 0:
         raise HTTPException(status_code=400, detail="Invalid transfer amount")
+
+    # The same two gates /payments/confirm enforces. This legacy path had
+    # neither, so any authenticated user could submit a stranger's tx hash (they
+    # are public) and be credited for it — reproduced: $50 credited to an
+    # attacker from a wallet they did not control.
+    matched_row = active.get(matched_dest)
+    if matched_row and getattr(matched_row, "reserved_by_user_id", None):
+        res_until = getattr(matched_row, "reserved_until", None)
+        if matched_row.reserved_by_user_id != current_user.id and res_until \
+                and res_until > (utcnow() - timedelta(seconds=60)):
+            raise HTTPException(
+                status_code=403,
+                detail="Security alert: This deposit slot was reserved by another user. Front-running rejected.",
+            )
+
+    if not verify_claim_code(db, current_user, verification.get("memo")):
+        raise HTTPException(status_code=400, detail=claim_code_error_detail(db, current_user))
 
     product = payment.product or "balance"
     required = None
@@ -183,6 +215,10 @@ async def topup(
 
     if product in settings.API_PLANS:
         raw_key = _issue_api_key(db, current_user, product)
+        # The fulfilment above already committed, but the key was only flushed.
+        # get_db() closes the session without committing, so the user was charged
+        # and handed a key that did not exist — a paying customer with a dead key.
+        db.commit()
         return {
             "status": "success",
             "new_balance": result["new_balance"],
@@ -212,12 +248,21 @@ async def topup(
 
 
 @router.post("/dispute")
-def create_dispute(
+@limiter.limit(settings.RATE_LIMIT_PAYMENT)
+async def create_dispute(
+    request: Request,
     body: DisputeCreate,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Создать оспаривание результата AML-проверки."""
+    if body.check_id is not None:
+        owned = db.query(CheckHistory.id).filter(
+            CheckHistory.id == body.check_id,
+            CheckHistory.user_id == current_user.id,
+        ).first()
+        if not owned:
+            raise HTTPException(status_code=404, detail="Check not found")
     d = Dispute(
         user_id=current_user.id,
         check_id=body.check_id,
@@ -232,7 +277,9 @@ def create_dispute(
 
 
 @router.post("/api-keys")
-def create_api_key(
+@limiter.limit(settings.RATE_LIMIT_PAYMENT)
+async def create_api_key(
+    request: Request,
     plan: str = "api_starter",
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -243,15 +290,32 @@ def create_api_key(
     price = settings.API_PLANS[plan]["price"]
     if (current_user.balance or 0) < price:
         raise HTTPException(status_code=402, detail="Insufficient balance for API plan")
-    current_user.balance = round(current_user.balance - price, 4)
-    raw = _issue_api_key(db, current_user, plan)
-    db.add(Payment(
-        user_id=current_user.id,
-        amount=price,
-        currency="USD",
-        status="completed",
-        tx_hash=f"api_key_{secrets.token_hex(6)}",
-        product=plan,
-    ))
-    db.commit()
-    return {"api_key": raw, "plan": plan, "quota": settings.API_PLANS[plan]["quota"]}
+
+    # Charge + issue key atomically: roll back the debit if key creation fails.
+    original_balance = current_user.balance
+    current_user.balance = subtract(current_user.balance, price)
+    db.add(current_user)
+    try:
+        raw = _issue_api_key(db, current_user, plan)
+        db.add(Payment(
+            user_id=current_user.id,
+            amount=price,
+            currency="USD",
+            status="completed",
+            tx_hash=f"api_key_{secrets.token_hex(6)}",
+            product=plan,
+        ))
+        db.commit()
+    except Exception:
+        db.rollback()
+        current_user.balance = original_balance
+        db.add(current_user)
+        db.commit()
+        raise HTTPException(status_code=500, detail="Could not issue API key. Funds were not charged.")
+
+    return {
+        "api_key": raw,
+        "plan": plan,
+        "quota": settings.API_PLANS[plan]["quota"],
+        "api_key_note": "Save this key now — it will not be shown again.",
+    }

@@ -1,4 +1,5 @@
 """Unified payments API — crypto via 10-address deposit pool."""
+from datetime import timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -8,10 +9,17 @@ from sqlalchemy.orm import Session
 from config import get_settings
 from database import Payment, User
 from dependencies import get_current_user, get_db
+from rate_limit import limiter
 from services.chain import ChainService
+from services.deposit_claim import (
+    claim_code_error_detail,
+    ensure_deposit_ref,
+    verify_claim_code,
+)
 from services.deposit_pool import assign_deposit_address, get_active_addresses, pool_status, sync_all_pools
 from services.payment_fulfill import PaymentRejected, verify_and_fulfill_crypto_payment
 from services.payments import get_provider, list_providers, product_catalog, product_price_usd
+from time_utils import utcnow
 
 router = APIRouter(prefix="/payments", tags=["payments"])
 settings = get_settings()
@@ -103,7 +111,9 @@ async def deposit_pool_screen_now(
 
 
 @router.post("/create")
+@limiter.limit(settings.RATE_LIMIT_PAYMENT)
 async def create_payment(
+    request: Request,
     body: CreatePaymentBody,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -114,6 +124,13 @@ async def create_payment(
         raise HTTPException(status_code=400, detail="Unknown payment method")
 
     chain = (body.chain or "TRON").upper()
+    # `_parse_pool_env` falls back to the ETH pool for any unknown chain name, so
+    # without this check chain=FOO handed out an ETH address labelled "FOO" — a
+    # payer following the instructions would send funds to the wrong network.
+    if chain not in settings.ALLOWED_CHAINS:
+        raise HTTPException(status_code=400, detail=f"Unsupported chain: {chain}")
+    if body.amount_usd is not None and body.amount_usd <= 0:
+        raise HTTPException(status_code=400, detail="amount_usd must be positive")
     product = body.product or "single_check"
     try:
         if product == "balance" and body.amount_usd:
@@ -137,12 +154,16 @@ async def create_payment(
         res_until_str = None
         if getattr(dep, "reserved_until", None):
             res_until_str = dep.reserved_until.isoformat()
+        # The payer must include this code in the transfer memo; without it the
+        # credit is refused (see confirm_payment).
+        claim_code = ensure_deposit_ref(db, current_user)
         meta.update({
             "deposit_address": dep.address,
             "deposit_slot": getattr(dep, "slot", None),
             "deposit_address_id": getattr(dep, "id", None),
             "expires_in": 300,
             "reserved_until": res_until_str,
+            "claim_code": claim_code,
         })
 
     session = await provider.create_checkout(
@@ -159,13 +180,18 @@ async def create_payment(
         "currency": session.currency,
         "product": session.product,
         "instructions": session.instructions,
+        # The claim code is part of the payment instructions: the payer must put
+        # it in the memo or the deposit cannot be attributed to them.
+        "claim_code": meta.get("claim_code"),
         "message": session.message,
         "enabled": provider.enabled and session.status != "coming_soon",
     }
 
 
 @router.post("/confirm")
+@limiter.limit(settings.RATE_LIMIT_PAYMENT)
 async def confirm_payment(
+    request: Request,
     body: ConfirmPaymentBody,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -174,6 +200,8 @@ async def confirm_payment(
         raise HTTPException(status_code=501, detail=f"Confirm for '{body.method}' not live yet")
 
     chain = (body.chain or "TRON").upper()
+    if chain not in settings.ALLOWED_CHAINS:
+        raise HTTPException(status_code=400, detail=f"Unsupported chain: {chain}")
     tx_hash = (body.tx_hash or "").strip()
     if not tx_hash:
         raise HTTPException(status_code=400, detail="Transaction hash is required")
@@ -194,16 +222,19 @@ async def confirm_payment(
     if legacy:
         active_map.setdefault(legacy, None)
 
-    verification = None
-    matched_dest = None
-    for dest in active_map:
-        v = await ChainService.verify_tx(chain, tx_hash, dest)
-        if v.get("verified"):
-            verification = v
-            matched_dest = dest
-            break
-
-    if not verification:
+    # Concurrent, not sequential: a confirm used to cost one explorer round-trip
+    # per pool address, in series.
+    matched = await ChainService.verify_tx_multi(chain, tx_hash, list(active_map.keys()))
+    if matched.get("unavailable"):
+        # Nothing was learned about this transaction. Retrying is the right
+        # advice; "not to an active deposit address" would be a lie.
+        raise HTTPException(
+            status_code=503,
+            detail="Block explorer is unavailable right now. Nothing was charged, please retry in a minute.",
+        )
+    verification = matched if matched.get("verified") else None
+    matched_dest = matched.get("destination")
+    if verification is None:
         raise HTTPException(status_code=400, detail="Verification failed: payment not to an active deposit address")
 
     # Security: Anti-Frontrunning slot ownership check
@@ -211,8 +242,7 @@ async def confirm_payment(
     if matched_dep and getattr(matched_dep, "reserved_by_user_id", None):
         res_user_id = matched_dep.reserved_by_user_id
         res_until = getattr(matched_dep, "reserved_until", None)
-        from datetime import datetime, timedelta
-        now = datetime.utcnow()
+        now = utcnow()
         if res_user_id != current_user.id and res_until and res_until > (now - timedelta(seconds=60)):
             raise HTTPException(
                 status_code=403,
@@ -222,6 +252,16 @@ async def confirm_payment(
     amount = float(verification.get("amount") or 0)
     if amount <= 0:
         raise HTTPException(status_code=400, detail="Invalid transfer amount")
+
+    # ── Claim-code gate ────────────────────────────────────────────────────
+    # Proving "this tx hit one of our addresses" is not proving "this tx is
+    # yours": tx hashes are public, and there is no user<->wallet link. Without
+    # this check an authenticated user could submit any visible tx hash and be
+    # credited for a stranger's deposit (reproduced: $50 credited to an
+    # attacker from a wallet they did not control).
+    memo = verification.get("memo")
+    if not verify_claim_code(db, current_user, memo):
+        raise HTTPException(status_code=400, detail=claim_code_error_detail(db, current_user))
 
     product = body.product or "balance"
     try:
@@ -264,7 +304,15 @@ async def payment_webhook(
     import os
 
     webhook_secret = os.getenv("WEBHOOK_SECRET", "")
-    if webhook_secret:
+    if not webhook_secret:
+        # In production an unauthenticated webhook is a hard error.
+        if settings.is_production:
+            raise HTTPException(status_code=503, detail="Webhook is not configured")
+        import logging
+        logging.getLogger(__name__).warning(
+            "WEBHOOK_SECRET not set — webhook endpoint is unauthenticated (dev only)."
+        )
+    else:
         signature = request.headers.get("X-Webhook-Signature", "")
         body = await request.body()
         expected = _hmac.new(
@@ -274,13 +322,6 @@ async def payment_webhook(
         ).hexdigest()
         if not _hmac.compare_digest(expected, signature):
             raise HTTPException(status_code=401, detail="Invalid webhook signature")
-    else:
-        # No secret configured — log warning, accept only known providers
-        import logging
-        logging.getLogger(__name__).warning(
-            "WEBHOOK_SECRET not set — webhook endpoint is unauthenticated. "
-            "Set WEBHOOK_SECRET in .env for production."
-        )
 
     known_providers = ("sbp", "card_rub", "yookassa", "tbank")
     if provider_id not in known_providers:

@@ -6,6 +6,7 @@ import signal
 from datetime import datetime, timezone
 
 from services.monitor_worker import monitor_loop, run_monitor_pass
+from services.redis_client import cache_set
 from services.sync_worker import worker_loop, run_sync_once
 from services.treasury_worker import run_daily_treasury_screen
 
@@ -18,15 +19,43 @@ logger = logging.getLogger(__name__)
 
 _shutdown_event = asyncio.Event()
 
+# Liveness marker read by healthcheck_worker.py (and useful for ops dashboards).
+HEARTBEAT_KEY = "worker:heartbeat"
+HEARTBEAT_TTL = 600  # 10 min; healthcheck allows 5 min of silence
+
+
+def _beat() -> None:
+    try:
+        cache_set(HEARTBEAT_KEY, datetime.now(timezone.utc).isoformat(), ttl_seconds=HEARTBEAT_TTL)
+    except Exception:
+        pass
+
 
 def _handle_signal(sig_name: str) -> None:
     logger.info(f"[worker] Received {sig_name}, initiating graceful shutdown...")
     _shutdown_event.set()
 
 
+async def heartbeat_loop():
+    """Keep worker:heartbeat fresh regardless of how long other loops sleep.
+
+    The treasury loop can sleep up to 24h (TREASURY_SCREEN_INTERVAL_SECONDS), so
+    beating only from inside it made the container healthcheck report
+    `unhealthy` on a perfectly healthy worker.
+    """
+    interval = int(os.getenv("WORKER_HEARTBEAT_INTERVAL_SECONDS", "60"))
+    while not _shutdown_event.is_set():
+        _beat()
+        try:
+            await asyncio.wait_for(_shutdown_event.wait(), timeout=interval)
+        except asyncio.TimeoutError:
+            pass
+
+
 async def treasury_loop():
     interval = int(os.getenv("TREASURY_SCREEN_INTERVAL_SECONDS", "86400"))
     while not _shutdown_event.is_set():
+        _beat()
         try:
             logger.info(f"[treasury] daily screen starting {datetime.now(timezone.utc).isoformat()}")
             report = await run_daily_treasury_screen()
@@ -48,7 +77,14 @@ async def main():
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, _handle_signal, sig.name)
 
-    await run_sync_once()
+    _beat()
+    try:
+        await run_sync_once()
+    except Exception as e:
+        # A failed first sync used to take the whole worker down before any loop
+        # started: no heartbeat, restart loop, and the container flaps forever.
+        logger.warning(f"[sync] startup sync failed, continuing: {e}")
+    _beat()
     try:
         await run_daily_treasury_screen()
     except Exception as e:
@@ -64,6 +100,7 @@ async def main():
         asyncio.create_task(worker_loop(interval_seconds=sync_interval), name="sync_worker"),
         asyncio.create_task(treasury_loop(), name="treasury_loop"),
         asyncio.create_task(monitor_loop(), name="monitor_loop"),
+        asyncio.create_task(heartbeat_loop(), name="heartbeat_loop"),
     ]
     # Wait until shutdown signal received
     await _shutdown_event.wait()

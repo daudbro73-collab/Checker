@@ -1,4 +1,8 @@
+import logging
+
 from database import SessionLocal, SanctionedAddress
+
+logger = logging.getLogger(__name__)
 
 # Manual overrides MUST include source + date + URL. No memory-only entries.
 # Tornado Cash removed after OFAC delisting (Mar 2025).
@@ -33,6 +37,7 @@ def check_sanctions(address: str):
             "source_url": data.get("source_url"),
             "listed_at": data.get("listed_at"),
             "confidence": "high",
+            "checked": True,
         }
 
     db = SessionLocal()
@@ -47,13 +52,18 @@ def check_sanctions(address: str):
                 "source_url": getattr(record, "source_url", None),
                 "listed_at": record.updated_at.isoformat() if record.updated_at else None,
                 "confidence": "high",
+                "checked": True,
             }
     except Exception as e:
-        print(f"DB Error checking sanctions: {e}")
+        # A failed lookup is not a clean address. Callers that gate money on
+        # this (deposit screening) must be able to tell the two apart.
+        logger.error("sanctions lookup failed for %s: %s", address_lower[:12], e)
+        return {"is_sanctioned": False, "source": None, "category": None,
+                "reason": None, "checked": False}
     finally:
         db.close()
 
-    return {"is_sanctioned": False, "source": None, "category": None, "reason": None}
+    return {"is_sanctioned": False, "source": None, "category": None, "reason": None, "checked": True}
 
 
 def bulk_check_sanctions(addresses):
@@ -71,6 +81,7 @@ def bulk_check_sanctions(addresses):
                 "source": data.get("source"),
                 "category": data.get("category"),
                 "reason": data.get("reason"),
+                "checked": True,
             }
         elif addr not in results:
             to_query.append(addr)
@@ -89,15 +100,21 @@ def bulk_check_sanctions(addresses):
                 "source": record.source,
                 "category": record.category,
                 "reason": record.entity_name,
+                "checked": True,
             }
         for addr in to_query:
             if addr not in found_set:
-                results[addr] = {"is_sanctioned": False, "source": None, "category": None, "reason": None}
+                results[addr] = {"is_sanctioned": False, "source": None, "category": None,
+                                 "reason": None, "checked": True}
     except Exception as e:
-        print(f"DB Error in bulk check: {e}")
+        # Fail closed, like check_sanctions(): a caller that only reads
+        # "is_sanctioned" would otherwise see a whole graph of clean addresses
+        # produced by a database error.
+        logger.error("bulk sanctions lookup failed: %s", e)
         for addr in to_query:
             if addr not in results:
-                results[addr] = {"is_sanctioned": False, "source": None, "category": None, "reason": None}
+                results[addr] = {"is_sanctioned": False, "source": None, "category": None,
+                                 "reason": None, "checked": False}
     finally:
         db.close()
 

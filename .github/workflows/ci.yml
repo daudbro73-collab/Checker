@@ -1,0 +1,296 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "arena/**"]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Dependency advisories, checked against the pinned set that production
+  # installs. A CVE in the lock is a CVE in the deployed image, so this runs on
+  # every push and does not depend on the test matrix.
+  security:
+    name: Dependency audit (pip-audit)
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # `--strict` fails on any error as well as on findings, so a network or
+      # resolver problem cannot silently turn the gate green.
+      - name: Audit the lock
+        run: |
+          python -m pip install --quiet --upgrade pip pip-audit
+          if ! pip-audit -r requirements.lock --strict --progress-spinner off > audit.log 2>&1; then
+            cat audit.log | tail -60 | while IFS= read -r line; do
+              echo "::error title=pip-audit::$line"
+            done
+            cat audit.log
+            exit 1
+          fi
+          cat audit.log
+
+  backend:
+    name: Backend (${{ matrix.db }}, Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12"]
+        # Both engines are tested, because they are not interchangeable and the
+        # production one is not SQLite. A PostgreSQL-only failure had been hiding
+        # here: ROUND(double precision, integer) does not exist in PostgreSQL, so
+        # the balance-credit statement raised on every credit. SQLite accepts it,
+        # so the single-engine suite was green the whole time.
+        db: ["sqlite", "postgres"]
+
+    defaults:
+      run:
+        working-directory: backend
+
+    env:
+      SECRET_KEY: ci_test_secret_key_0123456789abcdef0123456789abcdef
+      ENVIRONMENT: development
+      DATABASE_URL: ${{ matrix.db == 'postgres' && 'postgresql://postgres:postgres@localhost:5432/checker' || 'sqlite:///./_ci.db' }}
+      # A real Redis in CI, so the quota counter is exercised on the path
+      # production uses instead of the per-process memory fallback.
+      REDIS_URL: redis://localhost:6379/0
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: checker
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      # Install from the lock, not from requirements.txt: the lock is what Docker
+      # and production deploys use. Using it here caught a real bug — bcrypt was
+      # reachable only through the passlib[bcrypt] extra and vanished from the
+      # pinned set, so auth failed with 'bcrypt: no backends available'.
+      - name: Install dependencies (from lock)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.lock
+          pip install pyflakes
+
+      # Guard: requirements.txt and the lock must agree on every package the lock
+      # pins, so a dependency added to requirements.txt cannot be silently
+      # unpinned (or missing) in the deploy path.
+      - name: requirements.txt and lock are consistent
+        run: |
+          pip install -q -r requirements.txt
+          python - <<'PY'
+          import importlib.metadata as md, re, sys
+
+          def pinned(path):
+              out = {}
+              for line in open(path):
+                  line = line.strip()
+                  if not line or line.startswith("#") or "==" not in line:
+                      continue
+                  name, ver = line.split("==", 1)
+                  out[name.lower().replace("_", "-")] = ver.split(";")[0].strip()
+              return out
+
+          lock = pinned("requirements.lock")
+          installed = {
+              d.metadata["Name"].lower().replace("_", "-"): d.version
+              for d in md.distributions()
+          }
+          drift = {k: (v, installed.get(k)) for k, v in lock.items() if installed.get(k) != v}
+          if drift:
+              for name, (want, got) in sorted(drift.items()):
+                  print(f"::error title=lock drift::{name}: lock {want}, installed from requirements.txt {got}")
+              sys.exit(1)
+          print(f"lock matches requirements.txt resolution ({len(lock)} packages)")
+          PY
+
+      - name: Static check (pyflakes must be clean)
+        run: |
+          # NOTE: do not pipe through `grep -v` here — with `set -e` a filter that
+          # matches nothing exits 1 and fails the step precisely when the code is clean.
+          # pyflakes exits 0 only when there are zero findings, which is what we want.
+          pyflakes services/ routers/ rate_limit.py config.py database.py dependencies.py main.py worker.py bot.py healthcheck_worker.py healthcheck_bot.py time_utils.py
+
+      - name: Import app
+        run: python -c "import main; print('routes:', len(main.app.routes))"
+
+      # Regression guard: importing the app must NOT create schema. Otherwise the
+      # next step (alembic) fails with "table users already exists" — this exact
+      # import-then-migrate order broke CI before.
+      - name: Import must not create schema
+        run: |
+          rm -f _guard.db
+          DATABASE_URL=sqlite:///./_guard.db python -c "import main"
+          DATABASE_URL=sqlite:///./_guard.db python - <<'PY'
+          import os, sqlite3, sys
+          if not os.path.exists("_guard.db"):
+              print("no db file created by import: ok")
+              sys.exit(0)
+          tables = [r[0] for r in sqlite3.connect("_guard.db").execute(
+              "select name from sqlite_master where type='table'")]
+          if tables:
+              print(f"FAIL: import created tables {tables}")
+              sys.exit(1)
+          print("import created no tables: ok")
+          PY
+
+      - name: Apply migrations
+        run: |
+          rm -f _ci.db
+          if ! alembic upgrade head > /tmp/alembic.log 2>&1; then
+            # Workflow logs are not always retrievable, but check-run annotations
+            # are — surface the real traceback there so failures are diagnosable.
+            echo "::error title=alembic upgrade head failed::$(tail -c 3000 /tmp/alembic.log | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"
+            cat /tmp/alembic.log
+            exit 1
+          fi
+          cat /tmp/alembic.log
+          alembic heads
+
+      # Downgrade must work too: a broken downgrade means a failed deploy cannot
+      # be rolled back. Runs against whichever engine this matrix entry uses.
+      - name: Migrations are reversible
+        run: |
+          alembic downgrade base
+          alembic upgrade head
+
+      # The image ships the app without the test suite and without .env, so a
+      # file that only exists because it happens to sit in the working tree can
+      # be silently missing in production. This step asserts the things the
+      # Dockerfile's two COPY instructions must carry.
+      - name: Image contents sanity check
+        run: |
+          python - <<'PY'
+          import pathlib, sys
+          required = [
+              "requirements.lock", "alembic.ini", "main.py", "worker.py",
+              "bot.py", "healthcheck_worker.py", "healthcheck_bot.py",
+              "static/index.js", "static/webapp.js", "static/verify.js",
+              "alembic/versions/005_money_numeric.py",
+              "templates/index.html", "templates/webapp.html",
+              "templates/verify.html",
+          ]
+          missing = [f for f in required if not pathlib.Path(f).exists()]
+          # Templates and static assets are served at runtime; if they disappear
+          # the app still starts, so only a request-time check would catch it.
+          for pattern, minimum in (("templates/*.html", 5), ("static/*.js", 3)):
+              found = list(pathlib.Path(".").glob(pattern))
+              if len(found) < minimum:
+                  missing.append(f"{pattern}: expected >= {minimum}, found {len(found)}")
+          if missing:
+              print("::error title=image is missing files::" + ", ".join(missing))
+              sys.exit(1)
+          print(f"all {len(required)} runtime files present")
+          PY
+
+      # The restore test uses whatever pg_dump/pg_restore the runner has. An
+      # older client than the postgres:16 service cannot dump it (the test
+      # skips, and the guard below fails the job); a newer one works, because
+      # the test tolerates the forward-compatibility settings such a client
+      # writes. No package installation, so the job does not depend on apt.
+      - name: PostgreSQL client tools
+        if: matrix.db == 'postgres'
+        run: |
+          pg_dump --version || echo "::warning::pg_dump missing"
+          pg_restore --version || echo "::warning::pg_restore missing"
+
+      # tee so a failure can be turned into annotations below. The job log
+      # itself is an opaque zip; annotations are readable through the API and
+      # in the PR, which is how a red run gets diagnosed without re-running it.
+      - name: Run tests
+        run: |
+          set -o pipefail
+          pytest tests/ -q --no-header -rs 2>&1 | tee pytest.log
+
+      # Coverage floor for the modules a verdict or a deposit is built from. The
+      # rest of the codebase is measured but not gated: a global percentage
+      # hides which module actually lost its tests, and chain/analysis once sat
+      # at 13%/11% while the overall number still looked respectable.
+      # Only the sqlite leg measures it — the same tests run on both engines.
+      - name: Coverage floor (money paths)
+        if: matrix.db == 'sqlite'
+        run: |
+          pytest tests/ -q --no-header \
+            --cov=services.chain --cov=services.analysis \
+            --cov=services.deposit_pool --cov=services.deposit_screening \
+            --cov=services.graph --cov=services.graph_expander \
+            --cov=services.live_signals --cov=routers.auth \
+            --cov=routers.payments --cov=routers.monitors \
+            --cov=routers.account --cov=routers.admin \
+            --cov=bot --cov=services.billing \
+            --cov=services.payments.stars \
+            --cov=main --cov=services.redis_client \
+            --cov=worker --cov=services.monitor_worker \
+            --cov=services.treasury_worker --cov=scripts.backup_db \
+            --cov=services.sync_worker --cov=services.sanctions \
+            --cov=services.deposit_keys \
+            --cov-report=term-missing --cov-fail-under=80
+
+      # A skipped restore test means backups are unverified, which is the whole
+      # point of this job leg. Fail rather than pass quietly.
+      - name: Restore test must not be skipped
+        if: matrix.db == 'postgres'
+        run: |
+          if grep -qE "^SKIPPED.*tests/test_backup\.py" pytest.log; then
+            echo "::error title=unverified backups::the PostgreSQL restore test was skipped"
+            grep -E "^SKIPPED.*tests/test_backup" pytest.log
+            exit 1
+          fi
+          echo "restore test ran"
+
+      - name: Surface test failures
+        if: failure()
+        run: |
+          if [ -f pytest.log ]; then
+            grep -E "^(FAILED|ERROR) |^E  |^>  " pytest.log | head -40 | while IFS= read -r line; do
+              echo "::error title=pytest::$line"
+            done
+            echo "--- skipped/errors summary ---"
+            grep -E "SKIPPED|ERROR at setup|error" pytest.log | head -15 | while IFS= read -r line; do
+              echo "::error title=pytest summary::$line"
+            done
+          fi
+
+      # The suite must be repeatable on the same database. It used to fail on the
+      # second run ("duplicate key value violates unique constraint ix_users_email")
+      # because the schema fixture created the schema but never cleared the data.
+      - name: Suite is repeatable on a dirty database
+        run: pytest tests/ -q --no-header

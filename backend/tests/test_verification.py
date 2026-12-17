@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from main import app
 from database import SessionLocal, CheckHistory, init_db
 from services.report_v2 import compute_report_metadata
+from time_utils import utcnow
 
 client = TestClient(app)
 
@@ -18,21 +19,42 @@ def setup_db():
     init_db()
 
 
-def test_compute_report_metadata_deterministic():
+def test_compute_report_metadata_deterministic_with_nonce():
+    """Same inputs + explicit nonce → identical metadata (used for re-renders)."""
     now = datetime(2026, 9, 19, 14, 0, 0)
     addr = "TAaWbC862cHV9vXzbxoCJZNUuQLJLKh9dy"
-    report_id_1, sha_1, exp_1 = compute_report_metadata("TRON", addr, 0, now)
-    report_id_2, sha_2, exp_2 = compute_report_metadata("TRON", addr, 0, now)
+    report_id_1, sha_1, exp_1 = compute_report_metadata("TRON", addr, 0, now, nonce="ABC123")
+    report_id_2, sha_2, exp_2 = compute_report_metadata("TRON", addr, 0, now, nonce="ABC123")
 
     assert report_id_1 == report_id_2
     assert sha_1 == sha_2
     assert exp_1 == exp_2
     assert report_id_1.startswith("AG-20260919-TRO-")
+    assert report_id_1.endswith("-ABC123")
     assert len(sha_1) == 64  # SHA-256 hex string
 
 
+def test_compute_report_metadata_unique_per_call():
+    """Regression: repeated checks of one wallet must NOT collide (was HTTP 500)."""
+    now = datetime(2026, 9, 19, 14, 0, 0)
+    addr = "TAaWbC862cHV9vXzbxoCJZNUuQLJLKh9dy"
+    ids = {compute_report_metadata("TRON", addr, 0, now)[0] for _ in range(50)}
+    assert len(ids) == 50
+
+
+def test_compute_report_metadata_not_guessable():
+    """report_id must not be derivable from address + date alone (was public leak)."""
+    import hashlib
+    now = datetime(2026, 9, 19, 14, 0, 0)
+    addr = "TAaWbC862cHV9vXzbxoCJZNUuQLJLKh9dy"
+    guessable = f"AG-20260919-TRO-{hashlib.md5(addr.encode()).hexdigest()[:6].upper()}"
+    report_id, _, _ = compute_report_metadata("TRON", addr, 0, now)
+    assert report_id != guessable
+    assert len(report_id.rsplit("-", 1)[-1]) >= 6
+
+
 def test_verification_api_and_page():
-    now = datetime.utcnow()
+    now = utcnow()
     addr = "0x71C836e4b360D4e2b0F8B7e4f9b2d86F3E48fA51"
     report_id, sha256_hash, exp_date = compute_report_metadata("ETH", addr, 15, now)
 

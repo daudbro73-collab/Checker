@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from typing import Optional
+from time_utils import utcnow
 
 from sqlalchemy.orm import Session
 
@@ -158,7 +159,7 @@ def assign_deposit_address(
     if not active:
         return None
 
-    now = datetime.utcnow()
+    now = utcnow()
     row = None
 
     if user_id:
@@ -293,7 +294,7 @@ def quarantine_address(db: Session, deposit: DepositAddress, reason: str) -> dic
     """
     deposit.status = QUARANTINE
     deposit.quarantine_reason = reason[:2000]
-    deposit.quarantined_at = datetime.utcnow()
+    deposit.quarantined_at = utcnow()
     deposit.slot = None
     db.add(deposit)
     db.flush()

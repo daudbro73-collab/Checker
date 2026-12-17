@@ -5,13 +5,12 @@ Prefix: /auth
 import hashlib
 import hmac
 import json
-import os
 import secrets
 import urllib.parse
-from datetime import datetime
 from typing import Optional
+from time_utils import utcnow
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, field_validator
 try:
     from pydantic.networks import import_email_validator
@@ -23,9 +22,15 @@ from sqlalchemy.orm import Session
 
 from config import get_settings
 from database import User
+from rate_limit import limiter
 from dependencies import get_db, get_current_user
-from services.auth import get_password_hash, verify_password, create_access_token
-from services.billing import grant_referral_check_bonus
+from services.auth import (
+    BCRYPT_MAX_BYTES,
+    create_access_token,
+    get_password_hash,
+    password_too_long,
+    verify_password,
+)
 from sqlalchemy import func
 from database import Payment
 
@@ -42,9 +47,13 @@ class UserCreate(BaseModel):
 
     @field_validator("password")
     @classmethod
-    def password_min_length(cls, v: str) -> str:
+    def password_length(cls, v: str) -> str:
         if len(v) < 8:
             raise ValueError("Password must be at least 8 characters")
+        if password_too_long(v):
+            # bcrypt refuses >72 bytes; without this the hash call raised and
+            # the endpoint answered 500 to a perfectly ordinary long password.
+            raise ValueError(f"Password must be at most {BCRYPT_MAX_BYTES} bytes in UTF-8")
         return v
 
 
@@ -79,44 +88,61 @@ def _new_ref_code(db: Session) -> str:
     return code
 
 
-def _validate_telegram_init_data(init_data: str) -> dict:
+def _telegram_id_from_init_data(parsed: dict) -> Optional[int]:
+    raw = parsed.get("user")
+    if not raw:
+        return None
     try:
-        parsed = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
+        return int((json.loads(raw) or {}).get("id"))
+    except Exception:
+        return None
+
+
+def _validate_telegram_init_data(init_data: str) -> dict:
+    """
+    Verify Telegram WebApp initData via HMAC-SHA256.
+
+    Dev bypass (ALLOW_DEV_TELEGRAM_AUTH) is honoured ONLY for Telegram IDs listed
+    in DEV_TELEGRAM_ID — otherwise anyone could sign in as a dev account with an
+    arbitrary init_data payload when the flag is left on by mistake.
+    """
+    try:
+        parsed = dict(urllib.parse.parse_qsl(init_data or "", keep_blank_values=True))
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid init_data format")
 
+    def _dev_bypass(reason: str) -> dict:
+        if not settings.ALLOW_DEV_TELEGRAM_AUTH:
+            raise HTTPException(status_code=403, detail=reason)
+        tg_id = _telegram_id_from_init_data(parsed)
+        allowed = settings.ALLOWED_DEV_TELEGRAM_IDS
+        if not tg_id or str(tg_id) not in allowed:
+            raise HTTPException(
+                status_code=403,
+                detail="Dev Telegram auth is restricted to DEV_TELEGRAM_ID accounts",
+            )
+        parsed.setdefault("user", json.dumps({"id": tg_id, "username": "dev_user"}))
+        return parsed
+
     if "hash" not in parsed:
-        if settings.ALLOW_DEV_TELEGRAM_AUTH or not init_data or init_data in ("test=1", "dev"):
-            _dev_tg_id = int(os.environ.get("DEV_TELEGRAM_ID", "0")) or 0
-            dev_user = {
-                "id": _dev_tg_id,
-                "first_name": "Dev User",
-                "username": "dev_user",
-            }
-            return {"user": json.dumps(dev_user)}
-        raise HTTPException(status_code=400, detail="Missing hash")
+        return _dev_bypass("Missing hash")
 
     received_hash = parsed.pop("hash")
     bot_token = settings.BOT_TOKEN
     if not bot_token:
-        if settings.ALLOW_DEV_TELEGRAM_AUTH:
-            return parsed
-        raise HTTPException(status_code=500, detail="BOT_TOKEN not configured")
+        return _dev_bypass("BOT_TOKEN not configured")
 
     data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
     secret_key = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
     computed_hash = hmac.new(secret_key, data_check_string.encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(computed_hash, received_hash):
-        if settings.ALLOW_DEV_TELEGRAM_AUTH:
-            return parsed
-        raise HTTPException(status_code=403, detail="Invalid Telegram signature")
+        return _dev_bypass("Invalid Telegram signature")
 
-    # Optional: auth_date freshness (up to 48h for clock deviation)
+    # auth_date freshness (48h tolerance for device clock skew)
     try:
         auth_date = int(parsed.get("auth_date") or 0)
-        if auth_date and (datetime.utcnow().timestamp() - auth_date) > 172800:
-            if not settings.ALLOW_DEV_TELEGRAM_AUTH:
-                raise HTTPException(status_code=403, detail="Telegram auth_date expired")
+        if auth_date and (utcnow().timestamp() - auth_date) > 172800:
+            raise HTTPException(status_code=403, detail="Telegram auth_date expired")
     except HTTPException:
         raise
     except Exception:
@@ -128,7 +154,8 @@ def _validate_telegram_init_data(init_data: str) -> dict:
 # ── Endpoints ────────────────────────────────────────────────────────────────
 
 @router.post("/register", response_model=Token)
-def register(user: UserCreate, db: Session = Depends(get_db)):
+@limiter.limit(settings.RATE_LIMIT_REGISTER)
+async def register(request: Request, user: UserCreate, db: Session = Depends(get_db)):
     email = (user.email or "").strip().lower()
     if not email or not user.password:
         raise HTTPException(status_code=400, detail="Email and password required")
@@ -151,14 +178,15 @@ def register(user: UserCreate, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(new_user)
 
-    if referrer:
-        grant_referral_check_bonus(db, new_user, referrer)
+    # Referral bonus is granted on the referred user's FIRST PAID top-up
+    # (see services.payment_fulfill), not on signup — prevents credit farming.
 
     return {"access_token": create_access_token(data={"sub": str(new_user.id)}), "token_type": "bearer"}
 
 
 @router.post("/token", response_model=Token)
-def login(user: UserLogin, db: Session = Depends(get_db)):
+@limiter.limit(settings.RATE_LIMIT_AUTH)
+async def login(request: Request, user: UserLogin, db: Session = Depends(get_db)):
     email = (user.email or "").strip().lower()
     password = user.password or ""
     db_user = db.query(User).filter(User.email == email).first()
@@ -170,15 +198,16 @@ def login(user: UserLogin, db: Session = Depends(get_db)):
 
 
 @router.post("/telegram")
-def telegram_auth(init_data: str, db: Session = Depends(get_db)):
+@limiter.limit(settings.RATE_LIMIT_AUTH)
+async def telegram_auth(
+    request: Request,
+    init_data: str,
+    db: Session = Depends(get_db),
+):
     parsed = _validate_telegram_init_data(init_data)
     user_data_str = parsed.get("user")
     if not user_data_str:
-        if settings.ALLOW_DEV_TELEGRAM_AUTH:
-            _dev_tg_id = int(os.environ.get("DEV_TELEGRAM_ID", "0")) or 0
-            user_data_str = json.dumps({"id": _dev_tg_id, "username": "dev_user"})
-        else:
-            raise HTTPException(status_code=400, detail="Missing user data")
+        raise HTTPException(status_code=400, detail="Missing user data")
 
     telegram_user = json.loads(user_data_str)
     telegram_id = telegram_user.get("id")
@@ -205,15 +234,18 @@ def telegram_auth(init_data: str, db: Session = Depends(get_db)):
 @router.get("/me", response_model=UserOut)
 def read_users_me(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     count = db.query(User).filter(User.referrer_id == current_user.id).count()
-    referral_earnings = db.query(func.coalesce(func.sum(Payment.amount), 0.0)).filter(
+    from services.billing import referral_bonus_filter
+
+    referral_earnings = round(float(db.query(func.coalesce(func.sum(Payment.amount), 0.0)).filter(
         Payment.user_id == current_user.id,
         Payment.status == "completed",
-        Payment.tx_hash.like("ref_bonus_%"),
-    ).scalar()
+        referral_bonus_filter(),
+    ).scalar() or 0), 4)
     return {
         "id": current_user.id,
         "email": current_user.email,
-        "balance": current_user.balance,
+        # Stored as Float; round so the profile never shows 0.30000000000000004.
+        "balance": round(float(current_user.balance or 0), 4),
         "check_credits": current_user.check_credits or 0,
         "subscription_checks_left": current_user.subscription_checks_left or 0,
         "referral_code": current_user.referral_code,

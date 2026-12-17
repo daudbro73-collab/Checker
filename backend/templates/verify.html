@@ -145,7 +145,7 @@
         <div class="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
             <div class="flex items-center justify-between text-[11px] text-slate-400">
                 <span class="font-semibold uppercase tracking-wider">Криптографический отпечаток (SHA-256)</span>
-                <span class="text-cyan-400 cursor-pointer hover:underline" onclick="copyHash()">Копировать</span>
+                <span id="copy-hash-btn" class="text-cyan-400 cursor-pointer hover:underline">Копировать</span>
             </div>
             <div id="hashText" class="font-mono text-xs text-slate-300 break-all select-all bg-slate-900/90 p-2.5 rounded-lg border border-slate-800/80">
                 {{ sha256 }}
@@ -177,14 +177,7 @@
     </footer>
 </div>
 
-<script>
-function copyHash() {
-    const text = document.getElementById('hashText').innerText.trim();
-    navigator.clipboard.writeText(text).then(() => {
-        alert('SHA-256 хеш скопирован в буфер обмена!');
-    });
-}
-</script>
+<script src="/static/verify.js" defer></script>
 
 </body>
 </html>

@@ -1,8 +1,19 @@
 """Alembic env stub — use with: alembic revision --autogenerate && alembic upgrade head"""
 from logging.config import fileConfig
 import os
+import sys
+from pathlib import Path
+
 from sqlalchemy import engine_from_config, pool
 from alembic import context
+
+# The `alembic` console script does NOT put the working directory on sys.path
+# (only `python -m alembic` does), so `from database import Base` failed in CI and
+# in the container with ModuleNotFoundError. Make the backend dir importable
+# regardless of how alembic is invoked.
+_BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(_BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_DIR))
 
 config = context.config
 if config.config_file_name is not None:
