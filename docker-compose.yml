@@ -93,6 +93,11 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # The API container runs `alembic upgrade head` before uvicorn, so waiting
+      # for it to be healthy means the schema exists. The worker used to call
+      # create_all() itself, which raced the migration on a first deploy.
+      aml-backend:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "healthcheck_worker.py"]
       interval: 60s

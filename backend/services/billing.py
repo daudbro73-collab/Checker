@@ -145,7 +145,13 @@ def referral_bonus_filter():
     return or_(*[Payment.tx_hash.like(f"{prefix}%") for prefix in REFERRAL_TX_PREFIXES])
 
 
-def _referral_bonus_total(db: Session, referrer: User, days: int = 7) -> float:
+def _referral_bonus_total(db: Session, referrer: User, days: int = 7) -> Optional[float]:
+    """Bonus already granted in the window, or None when it cannot be read.
+
+    None is not zero. Returning 0.0 on a failed query made the weekly cap fail
+    *open*: every bonus looked like the first one, so a database hiccup turned
+    the cap off and minted balance.
+    """
     since = utcnow() - timedelta(days=days)
     try:
         total = db.query(func.coalesce(func.sum(Payment.amount), 0.0)).filter(
@@ -156,15 +162,25 @@ def _referral_bonus_total(db: Session, referrer: User, days: int = 7) -> float:
         ).scalar()
         return float(total or 0.0)
     except Exception:
-        return 0.0
+        logger.exception(
+            "referral bonus total unreadable for referrer=%s — refusing the bonus",
+            getattr(referrer, "id", None),
+        )
+        return None
 
 
 def referral_bonus_allowed(db: Session, referrer: User, amount: float, days: int = 7) -> bool:
-    """True when another `amount` would still fit under the rolling weekly cap."""
+    """True when another `amount` would still fit under the rolling weekly cap.
+
+    Fails closed: an unreadable total means no bonus, never an uncapped one.
+    """
     cap = settings.REFERRAL_MAX_BONUS_TOTAL
     if cap <= 0:
         return True
-    return _referral_bonus_total(db, referrer, days) + amount <= cap
+    total = _referral_bonus_total(db, referrer, days)
+    if total is None:
+        return False
+    return total + amount <= cap
 
 
 def apply_package(db: Session, user: User, package_id: str):
