@@ -262,7 +262,7 @@ jobs:
             --cov=services.treasury_worker --cov=scripts.backup_db \
             --cov=services.sync_worker --cov=services.sanctions \
             --cov=services.deposit_keys --cov=services.token_security \
-            --cov=services.http_client \
+            --cov=services.http_client --cov=services.ton_service \
             --cov-report=term-missing --cov-fail-under=80
 
       # A skipped restore test means backups are unverified, which is the whole
