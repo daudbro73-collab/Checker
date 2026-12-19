@@ -108,6 +108,12 @@ async def main():
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+    # The worker never went through the API lifespan, so nothing closed its
+    # connection pool: every explorer socket stayed half-open until the
+    # process died.
+    from services.http_client import close_all_http_clients
+
+    await close_all_http_clients()
     logger.info("[worker] All tasks cancelled. Exiting.")
 
 

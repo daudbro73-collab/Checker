@@ -73,6 +73,9 @@ def test_health_reports_database_and_redis():
 
     assert body["checks"]["database"] == "ok"
     assert body["checks"]["redis"] in ("ok", "fallback_memory")
+    # Shared-pool diagnostic: a number that keeps climbing across checks means
+    # a client is being built per request instead of reused.
+    assert isinstance(body["checks"]["http_open_clients"], int)
     assert body["price_per_check"] > 0
     assert "TRON" in body["chains"]
 
