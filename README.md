@@ -296,13 +296,14 @@ CI runs the same suite on every push via `.github/workflows/ci.yml`:
 `requirements.lock` and fails if `requirements.txt` resolves to different
 versions, so the deploy path is the one that gets tested. A separate job runs
 `pip-audit -r requirements.lock --strict`, so a known CVE in the pinned set fails
-the build instead of shipping. Coverage is gated for the twenty-four modules a verdict, a
+the build instead of shipping. Coverage is gated for the twenty-six modules a verdict, a
 deposit, a sweep decision or a backup is built from — `chain`, `analysis`, `deposit_pool`,
 `deposit_screening`, `graph`, `graph_expander`, `live_signals`, `billing`,
 `payments.stars`, `bot`, `redis_client`, `main`, the `worker` and its
-`monitor_worker`/`treasury_worker` jobs, `sync_worker`, `sanctions`, `deposit_keys`, `scripts.backup_db`, and the
+`monitor_worker`/`treasury_worker` jobs, `sync_worker`, `sanctions`, `deposit_keys`, `token_security`, `http_client`,
+`scripts.backup_db`, and the
 `auth`/`payments`/`monitors`/`account`/`admin`
-routers — `--cov-fail-under=80` (currently 94–100% each, 94.35% combined) — so they
+routers — `--cov-fail-under=80` (currently 89–100% each, 94.56% combined) — so they
 cannot silently drift back to untested. A third
 group of tests reads the deployment files themselves: every `COPY` in the
 Dockerfile resolves, ports agree between image, compose and healthcheck, compose
@@ -310,7 +311,7 @@ commands and healthcheck scripts exist, `/health` really says 503 when the
 database is gone, and the image never trusts `X-Forwarded-For` from arbitrary
 peers (no docker daemon needed for any of it).
 
-Covers: Stars fulfillment idempotency · Stars↔USD conversion · USDT payment sessions · JWT auth flow · HMAC Telegram validation · graph expansion depth · deposit pool rotation · billing deductions · deposit claim attribution · shared HTTP client reuse · strict CSP (no inline handlers/scripts may return)
+Covers: Stars fulfillment idempotency · Stars↔USD conversion · USDT payment sessions · JWT auth flow · HMAC Telegram validation · graph expansion depth · deposit pool rotation · billing deductions · deposit claim attribution · shared HTTP client reuse · fake-asset detection (BUSD/USDT clones, hostile `decimals`) · strict CSP (no inline handlers/scripts may return)
 
 ---
 

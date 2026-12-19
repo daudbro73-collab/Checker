@@ -89,10 +89,13 @@ def test_week_old_lists_mark_the_service_degraded(clean_lists):
 
 
 def test_never_synced_lists_are_reported_as_such():
-    _drop_snapshots("health_fresh", "health_stale", "health_ancient")
+    # "Never synced" means the table is empty, so every row has to go — other
+    # files leave snapshots behind, and dropping only this file's own rows made
+    # the test fail when these two files ran without the rest of the suite.
     db = SessionLocal()
     try:
-        # An empty table is "never synced", which must not read as "fresh".
+        db.query(ListSnapshot).delete(synchronize_session=False)
+        db.commit()
         assert db.query(ListSnapshot).count() == 0
     finally:
         db.close()

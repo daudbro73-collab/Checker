@@ -276,6 +276,12 @@ def health():
     # the report pings instead of trusting the cached handle.
     status["checks"]["redis"] = "ok" if redis_ping() else "fallback_memory"
 
+    # Pool diagnostics: a number that keeps growing across checks means a
+    # client is being created per call instead of reused (or leaked).
+    from services.http_client import get_stats
+
+    status["checks"]["http_open_clients"] = get_stats().get("open_clients")
+
     status["chains"] = sorted(ALLOWED_CHAINS)
     status["price_per_check"] = settings.PRICE_PER_CHECK
 

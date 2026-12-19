@@ -67,7 +67,12 @@ async def close_http_client() -> None:
         return
     client = _clients.pop(loop, None)
     if client is not None and not client.is_closed:
-        await client.aclose()
+        try:
+            await client.aclose()
+        except Exception:  # pragma: no cover - shutdown must not raise
+            # This runs inside the ASGI lifespan teardown: an exception here
+            # aborts the rest of shutdown and shows up as a uvicorn error.
+            logger.debug("failed to close http client", exc_info=True)
 
 
 async def close_all_http_clients() -> None:
@@ -88,10 +93,14 @@ def get_stats() -> Dict[str, Optional[int]]:
     except RuntimeError:
         return {"open_clients": len(_clients)}
     client = _clients.get(loop)
-    if client is None:
+    if client is None or client.is_closed:
         return {"open_clients": len(_clients), "pool_connections": 0}
-    pool = client._transport._pool  # noqa: SLF001 - httpx has no public accessor
+    # httpx exposes no public accessor for the pool. Read the private chain
+    # defensively: a version bump that renames a field must degrade the
+    # diagnostic, never turn /health into a 500.
+    pool = getattr(getattr(client, "_transport", None), "_pool", None)
+    connections = getattr(pool, "connections", None) or []
     return {
         "open_clients": len(_clients),
-        "pool_connections": len(getattr(pool, "connections", []) or []),
+        "pool_connections": len(connections),
     }

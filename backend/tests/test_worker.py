@@ -253,3 +253,32 @@ def test_the_worker_module_parses():
     import ast
 
     ast.parse(Path(worker.__file__).read_text(encoding="utf-8"))
+
+
+def test_main_closes_the_http_pool_on_shutdown(monkeypatch):
+    """The worker never runs the API lifespan, so its pool used to stay open
+    until the process died."""
+    from services import http_client
+
+    _stub_loops(monkeypatch)
+    closed = []
+
+    async def fake_close_all():
+        closed.append(True)
+
+    async def fake(*a, **kw):
+        return {}
+
+    monkeypatch.setattr(http_client, "close_all_http_clients", fake_close_all)
+    monkeypatch.setattr(worker, "run_sync_once", fake)
+    monkeypatch.setattr(worker, "run_daily_treasury_screen", fake)
+    monkeypatch.setattr(worker, "run_monitor_pass", fake)
+    monkeypatch.setattr(worker, "_beat", lambda: None)
+
+    async def run():
+        asyncio.get_running_loop().call_later(0.05, worker._shutdown_event.set)
+        await asyncio.wait_for(worker.main(), timeout=5)
+
+    _run(run())
+
+    assert closed == [True]

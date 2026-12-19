@@ -100,6 +100,30 @@ async def test_evm_stats_merge_native_and_token_flows(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_clone_placed_first_does_not_become_the_usdt_balance(monkeypatch):
+    """The clone is listed before the real token, and it claims symbol USDT with
+    a billion units. Matching by symbol took the first hit — the clone — so the
+    wallet looked funded to the deposit sweep."""
+    clone_first = ok([
+        {"token": {"address": "0x" + "d" * 40, "symbol": "USDT", "decimals": "18",
+                   "name": "Tether USD"}, "value": str(10**27)},
+        {"token": {"address": ETH_USDT, "symbol": "USDT", "decimals": "6",
+                   "name": "Tether USD"}, "value": "123000000"},
+    ])
+    route(monkeypatch, by_path({
+        "/token-transfers": ok({"items": []}),
+        "/token-balances": clone_first,
+        "/transactions": EVM_TXS,
+        "/addresses/" + ALICE: EVM_INFO,
+    }))
+
+    stats = await ChainService._get_evm_stats("ETH", ALICE)
+
+    assert stats["balance_usdt"] == 123.0
+    assert stats["asset_validity"]["has_fake_assets"] is True
+
+
+@pytest.mark.asyncio
 async def test_evm_stats_dates_come_from_transaction_timestamps(monkeypatch):
     route(monkeypatch, by_path({
         "/token-transfers": ok({"items": []}),
@@ -463,13 +487,61 @@ async def test_bsc_stats_uses_explorer_when_key_is_configured(monkeypatch):
 @pytest.mark.asyncio
 async def test_evm_balances_read_native_and_usdt(monkeypatch):
     route(monkeypatch, by_path({
-        "/token-balances": ok([{"token": {"symbol": "USDT", "decimals": "6"}, "value": "9000000"}]),
+        "/token-balances": ok([{"token": {"symbol": "USDT", "decimals": "18",
+                                          "address": BSC_USDT}, "value": "9000000000000000000"}]),
         "/addresses/" + BOB: ok({"coin_balance": "1000000000000000000"}),
     }))
 
     balances = await ChainService._fetch_evm_balances("BSC", BOB)
 
     assert balances == {"balance": 1.0, "balance_usdt": 9.0}
+
+
+@pytest.mark.asyncio
+async def test_evm_balances_ignore_a_usdt_clone(monkeypatch):
+    """The symbol is chosen by the token contract. A clone holding a billion
+    "USDT" used to become the wallet's USDT balance, and treasury decided
+    `sweep_ready` from it."""
+    route(monkeypatch, by_path({
+        "/token-balances": ok([{"token": {"symbol": "USDT", "decimals": "18",
+                                          "address": "0x" + "e" * 40},
+                                   "value": str(10**27)}]),
+        "/addresses/" + BOB: ok({"coin_balance": "0"}),
+    }))
+
+    balances = await ChainService._fetch_evm_balances("BSC", BOB)
+
+    assert balances == {"balance": 0.0, "balance_usdt": 0.0}
+
+
+@pytest.mark.asyncio
+async def test_evm_balances_survive_nonsense_decimals_on_the_real_contract(monkeypatch):
+    route(monkeypatch, by_path({
+        "/token-balances": ok([{"token": {"symbol": "USDT", "decimals": "abc",
+                                          "address": BSC_USDT}, "value": str(10**18)}]),
+        "/addresses/" + BOB: ok({"coin_balance": "0"}),
+    }))
+
+    balances = await ChainService._fetch_evm_balances("BSC", BOB)
+
+    assert balances["balance_usdt"] == 1.0  # defaulted to 18, not a silent zero
+
+
+def test_usdt_balance_helper_edged_cases():
+    from services.chain import _usdt_balance_from_token_list
+
+    real = {"token": {"address": BSC_USDT, "symbol": "USDT", "decimals": "18"},
+            "value": str(2 * 10**18)}
+
+    # No known issuer for the chain: nothing to match against, so zero.
+    assert _usdt_balance_from_token_list("DOGE", [real]) == 0.0
+    # Junk in the list is skipped, the real token further down still counts.
+    assert _usdt_balance_from_token_list("BSC", ["x", None, {"token": "nope"}, real]) == 2.0
+    # A balance that is not a number reads as zero, not as an exception.
+    assert _usdt_balance_from_token_list(
+        "BSC", [{"token": {"address": BSC_USDT, "decimals": "18"}, "value": {"bad": 1}}]) == 0.0
+    # Empty list.
+    assert _usdt_balance_from_token_list("BSC", None) == 0.0
 
 
 @pytest.mark.asyncio

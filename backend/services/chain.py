@@ -1,14 +1,47 @@
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
 from datetime import datetime, timezone
-from services.token_security import evaluate_token_balances
 from services.ton_service import TonService
 from services.solana_service import SolanaService
 
 
 from services.redis_client import cache_json_get, cache_json_set
 from services.http_client import get_http_client
+from services.token_security import GENUINE_TOKENS, evaluate_token_balances, parse_decimals
+
+
+def _official_usdt_contract(chain: str) -> str:
+    """The USDT contract for a chain, or "" when there is no known issuer."""
+    return GENUINE_TOKENS.get((chain or "").upper(), {}).get("USDT", "").lower()
+
+
+def _usdt_balance_from_token_list(chain: str, items: Any) -> float:
+    """USDT balance from a Blockscout token list, ignoring look-alike tokens.
+
+    Every field in this list is chosen by the token contract, so two things
+    must not be trusted: the symbol (a clone of USDT is one deploy away, and
+    matching it by name let a scammer's balance become "the wallet's USDT")
+    and the decimals (a non-numeric value used to raise, and the caller turns
+    that into a silent zero).
+    """
+    official = _official_usdt_contract(chain)
+    if not official:
+        return 0.0
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        token = item.get("token") or {}
+        if not isinstance(token, dict):
+            continue
+        if (token.get("address") or "").strip().lower() != official:
+            continue
+        decimals = parse_decimals(token, default=18 if chain == "BSC" else 6)
+        try:
+            return float(item.get("value") or 0) / (10 ** decimals)
+        except (TypeError, ValueError):
+            return 0.0
+    return 0.0
 
 
 class ChainService:
@@ -233,13 +266,7 @@ class ChainService:
             try:
                 tok = await client.get(f"{base_url}/addresses/{address}/token-balances", timeout=6.0)
                 if tok.status_code == 200:
-                    for t in tok.json() or []:
-                        token = (t.get("token") or {}) if isinstance(t, dict) else {}
-                        symbol = (token.get("symbol") or "").upper()
-                        if symbol in ("USDT", "BSC-USD"):
-                            decimals = int(token.get("decimals") or (18 if chain == "BSC" else 6))
-                            balance_usdt = float(t.get("value") or 0) / (10 ** decimals)
-                            break
+                    balance_usdt = _usdt_balance_from_token_list(chain, tok.json())
             except Exception:
                 pass
             return {"balance": balance, "balance_usdt": balance_usdt}
@@ -507,10 +534,6 @@ class ChainService:
             balance_usdt = 0.0
             asset_validity = {"has_fake_assets": False, "fake_tokens": [], "verified_tokens": []}
             try:
-                usdt_addrs = {
-                    "0xdac17f958d2ee523a2206206994597c13d831ec7",  # ETH USDT
-                    "0x55d398326f99059ff775485246999027b3197955",  # BSC USDT (BSC-USD)
-                }
                 resp_bal = await client.get(
                     f"{base_url}/addresses/{address}/token-balances",
                     timeout=10.0,
@@ -518,14 +541,7 @@ class ChainService:
                 if resp_bal.status_code == 200:
                     token_items = resp_bal.json() or []
                     asset_validity = evaluate_token_balances(chain, token_items)
-                    for item in token_items:
-                        token = item.get("token") or {}
-                        tok_addr = (token.get("address") or "").lower()
-                        tok_sym = (token.get("symbol") or "").upper()
-                        if tok_addr in usdt_addrs or tok_sym in ("USDT", "BSC-USD"):
-                            decimals = int(token.get("decimals") or (18 if chain == "BSC" else 6))
-                            balance_usdt = float(item.get("value") or 0) / (10 ** decimals)
-                            break
+                    balance_usdt = _usdt_balance_from_token_list(chain, token_items)
             except Exception:
                 pass
 
