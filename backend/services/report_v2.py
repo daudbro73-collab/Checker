@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import os
 import hashlib
+import logging
 from datetime import datetime, timedelta
 from typing import Optional
 from time_utils import utcnow
@@ -11,6 +12,8 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 
 from config import get_settings
+
+logger = logging.getLogger("aml.report_v2")
 
 # --- ШРИФТЫ ---
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -26,9 +29,9 @@ try:
     FONT_MEDIUM = 'Montserrat-Medium'
     FONT_SEMIBOLD = 'Montserrat-SemiBold'
     FONT_ITALIC = 'Montserrat'
-    print("SUCCESS: Montserrat fonts loaded from", FONT_DIR)
+    logger.debug("Montserrat fonts loaded from %s", FONT_DIR)
 except Exception as e:
-    print(f"Font loading error: {e}")
+    logger.warning("Montserrat fonts unavailable, falling back to Helvetica: %s", e)
     FONT_REGULAR = 'Helvetica'
     FONT_BOLD = 'Helvetica-Bold'
     FONT_MEDIUM = 'Helvetica'
@@ -42,9 +45,9 @@ try:
     pdfmetrics.registerFont(TTFont('NotoSansArabic-Bold', os.path.join(FONT_DIR, 'NotoSansArabic-Bold.ttf')))
     FONT_AR_REGULAR = 'NotoSansArabic'
     FONT_AR_BOLD = 'NotoSansArabic-Bold'
-    print("SUCCESS: NotoSansArabic fonts loaded")
+    logger.debug("NotoSansArabic fonts loaded")
 except Exception as e:
-    print(f"Arabic font loading error: {e}")
+    logger.warning("Arabic fonts unavailable: %s", e)
 
 try:
     import arabic_reshaper
@@ -122,6 +125,12 @@ REPORT_I18N = {
         "shield_fake_hit": "⚠ Обнаружены скам-токены/дропы",
         "shield_poison_clean": "✓ Address Poisoning — чисто",
         "shield_poison_hit": "⚠️ Address Poisoning — 2 dust-атаки отражены",
+        "shield_sanctions_unknown": "? Санкции OFAC / EU / UN — не проверено",
+        "shield_tether_unknown": "? Блэклист Tether — не проверено",
+        "exposure_risky": "• Рискованные контрагенты (90 дней)",
+        "exposure_clean": "• Биржи / чистые потоки",
+        "exposure_none": "• Экспозиция не измерена",
+        "no_data": "—",
         "recs_title": "ЧТО ДЕЛАТЬ — РЕКОМЕНДАЦИИ ДВИЖКА",
         "proof_title": "ВЕРИФИКАЦИЯ ОТЧЁТА · ДЕЙСТВИТЕЛЕН 7 ДНЕЙ (до {exp} UTC)",
         "proof_check_online": "Проверить подлинность:",
@@ -205,6 +214,12 @@ REPORT_I18N = {
         "shield_fake_hit": "⚠ Scam / airdrop token detected",
         "shield_poison_clean": "✓ Address Poisoning — Clean",
         "shield_poison_hit": "⚠️ Address Poisoning — 2 dust attacks mitigated",
+        "shield_sanctions_unknown": "? OFAC / EU / UN sanctions — not checked",
+        "shield_tether_unknown": "? Tether blacklist — not checked",
+        "exposure_risky": "• Risky counterparties (90 days)",
+        "exposure_clean": "• Exchanges / clean flows",
+        "exposure_none": "• Exposure not measured",
+        "no_data": "—",
         "recs_title": "ACTIONABLE RECOMMENDATIONS",
         "proof_title": "REPORT VERIFICATION · VALID 7 DAYS (until {exp} UTC)",
         "proof_check_online": "Verify authenticity:",
@@ -288,6 +303,12 @@ REPORT_I18N = {
         "shield_fake_hit": "⚠ Jeton frauduleux / airdrop detecte",
         "shield_poison_clean": "✓ Empoisonnement d'adresse — propre",
         "shield_poison_hit": "⚠️ Empoisonnement d'adresse — 2 attaques dust bloquees",
+        "shield_sanctions_unknown": "? Sanctions OFAC / UE / ONU — non verifie",
+        "shield_tether_unknown": "? Liste noire Tether — non verifie",
+        "exposure_risky": "• Contreparties a risque (90 jours)",
+        "exposure_clean": "• Exchanges / flux propres",
+        "exposure_none": "• Exposition non mesuree",
+        "no_data": "—",
         "recs_title": "RECOMMANDATIONS ACTIONNABLES",
         "proof_title": "VERIFICATION DU RAPPORT · VALIDE 7 JOURS (jusqu'au {exp} UTC)",
         "proof_check_online": "Verifier l'authenticite :",
@@ -371,6 +392,12 @@ REPORT_I18N = {
         "shield_fake_hit": "⚠ Token fraudulento / airdrop detectado",
         "shield_poison_clean": "✓ Envenenamiento de direccion — limpio",
         "shield_poison_hit": "⚠️ Envenenamiento de direccion — 2 ataques dust mitigados",
+        "shield_sanctions_unknown": "? Sanciones OFAC / UE / ONU — sin verificar",
+        "shield_tether_unknown": "? Lista negra de Tether — sin verificar",
+        "exposure_risky": "• Contrapartes de riesgo (90 dias)",
+        "exposure_clean": "• Exchanges / flujos limpios",
+        "exposure_none": "• Exposicion no medida",
+        "no_data": "—",
         "recs_title": "RECOMENDACIONES PRACTICAS",
         "proof_title": "VERIFICACION DEL INFORME · VALIDO 7 DIAS (hasta {exp} UTC)",
         "proof_check_online": "Verificar autenticidad:",
@@ -454,6 +481,12 @@ REPORT_I18N = {
         "shield_fake_hit": "⚠ تم اكتشاف رموز احتيالية / إسقاطات",
         "shield_poison_clean": "✓ تسميم العناوين — نظيف",
         "shield_poison_hit": "⚠️ تسميم العناوين — تم صد هجمتين غباريات",
+        "shield_sanctions_unknown": "? العقوبات OFAC / EU / UN — لم يتم التحقق",
+        "shield_tether_unknown": "? القائمة السوداء لـ Tether — لم يتم التحقق",
+        "exposure_risky": "• أطراف مقابلة عالية المخاطر (90 يوما)",
+        "exposure_clean": "• منصات / تدفقات نظيفة",
+        "exposure_none": "• لم يتم قياس التعرض",
+        "no_data": "—",
         "recs_title": "توصيات المحرك الإجرائية",
         "proof_title": "التحقق من التقرير · صالح 7 أيام (حتى {exp} UTC)",
         "proof_check_online": "تحقق من صحة التقرير:",
@@ -504,14 +537,108 @@ REPORT_I18N = {
 }
 
 
+# ─────────────────────── чтение фактов из результата анализа ───────────────────────
+#
+# Отчёт — единственный артефакт, который уходит клиенту и на который смотрит
+# комплаенс биржи. Поэтому здесь нельзя ни придумывать значения, ни угадывать
+# ключ: именно так в PDF попадали выдуманный баланс «12 480.55 USDT», объём
+# «$47 253» и щит от пойзинга, который всегда рапортовал об атаке.
+
+#: Как уровень движка (SAFE/CAUTION/WARNING/CRITICAL) называется в отчёте.
+LEVEL_ALIASES = {"WARNING": "RISK"}
+
+LEVELS = ("SAFE", "CAUTION", "RISK", "CRITICAL")
+
+
+def _as_int(value, default: int = 0) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def display_level(score: int, provided: str = None) -> str:
+    """Уровень риска отчёта: из результата анализа, иначе по баллу.
+
+    У движка четыре уровня с другим именем (WARNING вместо RISK), и он же
+    ограничивает балл для чисто поведенческих сигналов. Считать уровень
+    заново по баллу — значит иметь второй источник правды, который может
+    разойтись с тем, что сохранено в БД и отдано API.
+    """
+    level = str(provided or "").upper()
+    level = LEVEL_ALIASES.get(level, level)
+    if level in LEVELS:
+        return level
+    if score >= 75:
+        return "CRITICAL"
+    if score >= 40:
+        return "RISK"
+    if score >= 20:
+        return "CAUTION"
+    return "SAFE"
+
+
+def has_fake_assets(chain_data: dict) -> bool:
+    """Поддельные активы: реальные ключи — asset_validity.has_fake_assets /
+    fake_tokens. Ключа has_fake_token не существует нигде в коде."""
+    validity = chain_data.get("asset_validity")
+    if isinstance(validity, dict) and validity.get("has_fake_assets"):
+        return True
+    if chain_data.get("has_fake_assets"):
+        return True
+    return bool(chain_data.get("fake_tokens"))
+
+
+def poisoning_attack_count(chain_data: dict) -> int:
+    """Сколько dust-атак спуфинга адреса реально найдено (0, если неизвестно)."""
+    attacks = chain_data.get("address_poisoning_attacks")
+    if attacks is None:
+        attacks = chain_data.get("poisoning_attacks_count")
+    if isinstance(attacks, (list, tuple, set)):
+        return len(attacks)
+    return _as_int(attacks, 0)
+
+
+def tether_state(chain_data: dict) -> str:
+    """"hit" | "unknown" | "clean" — «не проверено» это не «чисто».
+
+    Блэклист Tether приходит из live_signals: `tether_blacklisted` и
+    `tether_checked == False`, когда контракт USDT не ответил.
+    """
+    live = chain_data.get("live_signals")
+    if isinstance(live, dict):
+        if live.get("tether_blacklisted"):
+            return "hit"
+        if live.get("tether_checked") is False:
+            return "unknown"
+        return "clean"
+    if chain_data.get("is_tether_blacklisted"):
+        return "hit"
+    return "clean"
+
+
+def sanctions_state(sanctions: dict) -> str:
+    """"hit" | "unknown" | "clean" по результату санкционного лукапа."""
+    if sanctions.get("is_sanctioned"):
+        return "hit"
+    if sanctions.get("checked") is False:
+        return "unknown"
+    return "clean"
+
+
+def value_or_dash(value, tr: dict) -> str:
+    """Значение или честный прочерк вместо выдуманного числа."""
+    if value is None or value == "":
+        return tr.get("no_data", "—")
+    return str(value)
+
+
 def wrap_text(text, max_width, font_name, font_size):
     words = text.split()
     lines = []
     current = []
     for w in words:
-        test = (" ".join(current + [w])).strip()
-        if not test:
-            continue
+        test = " ".join(current + [w])
         width = pdfmetrics.stringWidth(test, font_name, font_size)
         if width <= max_width or not current:
             current.append(w)
@@ -596,45 +723,38 @@ def create_premium_pdf(filename, data):
     def T(text):
         return shape_rtl(text) if is_ar else text
 
-    def draw_s(x, y, text, font=None, size=None):
-        if font and size is not None:
-            c.setFont(font, size)
+    def draw_s(x, y, text):
         c.drawString(x, y, T(text))
 
-    def draw_r(x, y, text, font=None, size=None):
-        if font and size is not None:
-            c.setFont(font, size)
+    def draw_r(x, y, text):
         c.drawRightString(x, y, T(text))
 
-    def draw_c(x, y, text, font=None, size=None):
-        if font and size is not None:
-            c.setFont(font, size)
-        c.drawCentredString(x, y, T(text))
-
-    score = int(data.get("risk_score", 0))
-    chain = data.get("chain", "TRON · TRC-20")
+    score = _as_int(data.get("risk_score"), 0)
+    # No invented fallbacks: a wallet of another chain must not be printed as
+    # "TRON · TRC-20" just because the field was missing.
+    chain = data.get("chain") or tr["no_data"]
     address = data.get("address", "")
-    chain_data = data.get("chain_data", {}) or {}
-    factors = data.get("risk_factors", []) or []
-    sanctions = data.get("sanctions", {}) or {}
+    chain_data = data.get("chain_data") or {}
+    if not isinstance(chain_data, dict):
+        chain_data = {}
+    factors = data.get("risk_factors") or []
+    if not isinstance(factors, list):
+        factors = []
+    sanctions = data.get("sanctions") or {}
+    if not isinstance(sanctions, dict):
+        sanctions = {}
 
     # Risk level & colors
-    if score >= 75:
-        risk_level = "CRITICAL"
-        risk_color = COLOR_CRITICAL
-        risk_label = tr["risk_label_critical"]
-    elif score >= 40:
-        risk_level = "RISK"
-        risk_color = COLOR_RISK
-        risk_label = tr["risk_label_risk"]
-    elif score >= 20:
-        risk_level = "CAUTION"
-        risk_color = COLOR_CAUTION
-        risk_label = tr["risk_label_caution"]
-    else:
-        risk_level = "SAFE"
-        risk_color = COLOR_SAFE
-        risk_label = tr["risk_label_safe"]
+    risk_level = display_level(score, data.get("risk_level"))
+    risk_color = {
+        "CRITICAL": COLOR_CRITICAL,
+        "RISK": COLOR_RISK,
+        "CAUTION": COLOR_CAUTION,
+        "SAFE": COLOR_SAFE,
+    }[risk_level]
+    risk_label = tr["risk_label_" + risk_level.lower()]
+    fake_assets = has_fake_assets(chain_data)
+    poison_count = poisoning_attack_count(chain_data)
 
     now_utc = utcnow()
     # Reuse the id/sha produced by the API (already saved to DB) so the printed
@@ -764,15 +884,15 @@ def create_premium_pdf(filename, data):
 
     c.setFont(font_reg, 7.5)
     c.setFillColor(COLOR_TEXT_MAIN)
-    c.drawString(margin + 12, col_y_val, chain_data.get("first_seen", "02.11.2023"))
-    c.drawString(margin + 12 + col_w, col_y_val, chain_data.get("last_active", "16.09.2026"))
-    bal_str = chain_data.get("balance_display", "12 480.55 USDT (+ 314.2 TRX)")
+    c.drawString(margin + 12, col_y_val, T(value_or_dash(chain_data.get("first_seen"), tr)))
+    c.drawString(margin + 12 + col_w, col_y_val, T(value_or_dash(chain_data.get("last_active"), tr)))
+    bal_str = value_or_dash(chain_data.get("balance_display"), tr)
     # Баланс выделен жирным
     c.setFont(font_bold, 8)
     c.drawString(margin + 12 + col_w * 2, col_y_val, T(bal_str))
 
-    fake_text = tr["fake_shield_ok"] if not chain_data.get("has_fake_token") else tr["fake_shield_warn"]
-    c.setFillColor(COLOR_SAFE if not chain_data.get("has_fake_token") else COLOR_CRITICAL)
+    fake_text = tr["fake_shield_warn"] if fake_assets else tr["fake_shield_ok"]
+    c.setFillColor(COLOR_CRITICAL if fake_assets else COLOR_SAFE)
     c.setFont(font_bold, 7)
     c.drawString(margin + 12 + col_w * 3, col_y_val, T(fake_text))
 
@@ -823,8 +943,8 @@ def create_premium_pdf(filename, data):
     c.roundRect(box_x, box_y0, box_w, box_h, 6, fill=1, stroke=1)
 
     kpis = [
-        (tr["kpi_inflow"], chain_data.get("inflow_usd", "$47 253")),
-        (tr["kpi_outflow"], chain_data.get("outflow_usd", "$29 627")),
+        (tr["kpi_inflow"], value_or_dash(chain_data.get("inflow_usd"), tr)),
+        (tr["kpi_outflow"], value_or_dash(chain_data.get("outflow_usd"), tr)),
     ]
 
     kpi_step = box_h / 2
@@ -937,13 +1057,20 @@ def create_premium_pdf(filename, data):
     c.setFillColor(cex_status_col)
     c.drawString(margin + 12, cex_y0 + cex_h - 36, T(cex_status))
 
-    # Detailed explanation (2 lines with outbound compliance)
+    # Detailed explanation. These two lines used to be a Russian constant that
+    # claimed "all on-chain criteria are normal ... no ties to illegal
+    # platforms" — printed on every report, in every language, including the
+    # CRITICAL ones. The localized per-level text already existed in
+    # REPORT_I18N and was never used.
+    cex_reason = tr["cex_reason_" + risk_level.lower()]
     c.setFont(font_reg, 7.5)
     c.setFillColor(COLOR_TEXT_MAIN)
-    c.drawString(margin + 12, cex_y0 + 26, "Все ончейн-критерии в норме (exposure < 1%). Входящие и исходящие потоки проверены (outbound compliance).")
-    c.setFont(font_reg, 7)
-    c.setFillColor(COLOR_TEXT_MUTED)
-    c.drawString(margin + 12, cex_y0 + 13, "Прямых связей с нелегальными платформами и миксерами не обнаружено. Прямой ввод на Binance, Bybit, OKX без ограничений.")
+    reason_lines = wrap_text(T(cex_reason) if is_ar else cex_reason,
+                             content_width - 24, font_reg, 7.5)[:2]
+    reason_y = cex_y0 + 26
+    for line in reason_lines:
+        c.drawString(margin + 12, reason_y, line)
+        reason_y -= 11
 
     # =========================================================================
     # 5. ФАКТОРЫ РИСКА И ЩИТЫ (2 КОЛОНКИ)
@@ -961,42 +1088,39 @@ def create_premium_pdf(filename, data):
     c.setFillColor(COLOR_TEXT_MUTED)
     c.drawString(margin + 12, cols_y0 + cols_h - 16, T(tr["exposure_title"]))
 
-    inflow_disp = chain_data.get("inflow_usd", "$0")
+    # Exposure rows. Before: a fixed list with a made-up "100.0% · $0", or
+    # percentages and dollar amounts ("3.2% · $1 514") derived from keyword
+    # matches in the factor text. Both are fabrications in a document an
+    # exchange reads, so only measured values are printed now.
+    meta = data.get("scoring_meta") or {}
+    if not isinstance(meta, dict):
+        meta = {}
     if chain_data.get("exposure_breakdown"):
-        exp_rows = chain_data["exposure_breakdown"]
-    elif score == 0 or not factors:
+        exp_rows = list(chain_data["exposure_breakdown"])
+    elif meta.get("exposure_pct_in_90d") is not None:
+        risky_pct = max(0.0, min(100.0, float(meta.get("exposure_pct_in_90d") or 0.0)))
         exp_rows = [
-            ("• Чистые P2P / Контрагенты", f"100.0% · {inflow_disp}", COLOR_SAFE),
-            ("• Санкционные связи (L0)", "0.0% · $0", COLOR_SAFE),
-            ("• Миксеры / Обфускация", "0.0% · $0", COLOR_SAFE),
-            ("• Даркнет маркетплейсы", "0.0% · $0", COLOR_SAFE),
-            ("• High-risk P2P / Скам", "0.0% · $0", COLOR_SAFE)
+            (tr["exposure_risky"], f"{risky_pct:.1f}%",
+             COLOR_CRITICAL if risky_pct >= 15 else COLOR_CAUTION if risky_pct > 0 else COLOR_SAFE),
+            (tr["exposure_clean"], f"{100.0 - risky_pct:.1f}%", COLOR_SAFE),
         ]
+    elif factors:
+        # The factors themselves are the measured signal; the amount behind
+        # them is not in the payload, so the value column says "—".
+        exp_rows = []
+        for f in factors[:4]:
+            desc = str(f.get("desc") or f.get("description") or "").strip()
+            if not desc:
+                continue
+            level = str(f.get("level") or "").upper()
+            col = COLOR_CRITICAL if level in ("CRITICAL", "HIGH") else (
+                COLOR_CAUTION if level == "WARNING" else COLOR_RISK)
+            exp_rows.append((f"• {desc[:46]}", tr["no_data"], col))
+        if not exp_rows:
+            exp_rows = [(tr["exposure_none"], tr["no_data"], COLOR_TEXT_MUTED)]
     else:
-        risky_rows = []
-        total_risk_pct = 0.0
-        for f in factors:
-            desc_lower = (f.get("description", "") + " " + f.get("details", "")).lower()
-            if "mixer" in desc_lower or "миксер" in desc_lower or "tornado" in desc_lower:
-                risky_rows.append(("• Миксер / Обфускация", "3.2% · $1 514", COLOR_CRITICAL))
-                total_risk_pct += 3.2
-            elif "p2p" in desc_lower:
-                risky_rows.append(("• High-risk P2P", "2.4% · $1 134", COLOR_RISK))
-                total_risk_pct += 2.4
-            elif "gambling" in desc_lower or "казино" in desc_lower:
-                risky_rows.append(("• Азартные игры / Казино", "1.1% · $520", COLOR_CAUTION))
-                total_risk_pct += 1.1
-            elif "darknet" in desc_lower or "даркнет" in desc_lower:
-                risky_rows.append(("• Даркнет маркетплейсы", "0.8% · $378", colors.HexColor("#991b1b")))
-                total_risk_pct += 0.8
-
-        if not risky_rows:
-            risky_rows.append(("• Подозрительные контрагенты", f"{min(score, 100):.1f}%", risk_color))
-            total_risk_pct = min(score, 100)
-
-        clean_pct = max(0.0, 100.0 - total_risk_pct)
-        exp_rows = risky_rows[:4]
-        exp_rows.append(("• Биржи / Чистые P2P-потоки", f"{clean_pct:.1f}%", COLOR_SAFE))
+        exp_rows = [(tr["exposure_none"], tr["no_data"], COLOR_TEXT_MUTED)]
+    exp_rows = exp_rows[:5]
 
     ey = cols_y0 + cols_h - 36
     for label, val, dot_col in exp_rows:
@@ -1018,15 +1142,19 @@ def create_premium_pdf(filename, data):
     c.setFillColor(COLOR_TEXT_MUTED)
     c.drawString(right_col_x + 12, cols_y0 + cols_h - 16, T(tr["shields_title"]))
 
+    sanctions_st = sanctions_state(sanctions)
+    tether_st = tether_state(chain_data)
     shields_rows = [
-        (tr["shield_sanctions_clean"] if not sanctions.get("is_sanctioned") else tr["shield_sanctions_hit"],
-         COLOR_SAFE if not sanctions.get("is_sanctioned") else COLOR_CRITICAL),
-        (tr["shield_tether_clean"] if not chain_data.get("is_tether_blacklisted") else tr["shield_tether_hit"],
-         COLOR_SAFE if not chain_data.get("is_tether_blacklisted") else COLOR_CRITICAL),
-        (tr["shield_fake_clean"] if not chain_data.get("has_fake_token") else tr["shield_fake_hit"],
-         COLOR_SAFE if not chain_data.get("has_fake_token") else COLOR_CRITICAL),
-        (tr["shield_poison_hit"] if chain_data.get("poisoning_attacks", 2) > 0 else tr["shield_poison_clean"],
-         COLOR_CAUTION if chain_data.get("poisoning_attacks", 2) > 0 else COLOR_SAFE),
+        ({"hit": tr["shield_sanctions_hit"], "unknown": tr["shield_sanctions_unknown"],
+          "clean": tr["shield_sanctions_clean"]}[sanctions_st],
+         {"hit": COLOR_CRITICAL, "unknown": COLOR_CAUTION, "clean": COLOR_SAFE}[sanctions_st]),
+        ({"hit": tr["shield_tether_hit"], "unknown": tr["shield_tether_unknown"],
+          "clean": tr["shield_tether_clean"]}[tether_st],
+         {"hit": COLOR_CRITICAL, "unknown": COLOR_CAUTION, "clean": COLOR_SAFE}[tether_st]),
+        (tr["shield_fake_hit"] if fake_assets else tr["shield_fake_clean"],
+         COLOR_CRITICAL if fake_assets else COLOR_SAFE),
+        (tr["shield_poison_hit"] if poison_count > 0 else tr["shield_poison_clean"],
+         COLOR_CAUTION if poison_count > 0 else COLOR_SAFE),
     ]
 
     sy = cols_y0 + cols_h - 36
