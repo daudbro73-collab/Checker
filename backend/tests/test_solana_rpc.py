@@ -28,11 +28,17 @@ DEST = "8Dq2Z1Y9zLk9s6mJm2nQ3f9o8Kq3QpzMNpKZ4m8yQvAq"
 
 
 def rpc(monkeypatch, handler):
-    """Serve every JSON-RPC POST from an in-process transport."""
-    def factory(*args, **kwargs):
-        return REAL_CLIENT(transport=httpx.MockTransport(handler))
+    """Serve every JSON-RPC POST from an in-process transport.
 
-    monkeypatch.setattr(solana_module.httpx, "AsyncClient", factory)
+    The service uses the shared client from `services.http_client`, so the
+    transport is injected there instead of on httpx itself.
+    """
+    transport = httpx.MockTransport(handler)
+
+    def factory(*args, **kwargs):
+        return REAL_CLIENT(transport=transport)
+
+    monkeypatch.setattr(solana_module, "get_http_client", factory)
 
 
 def reply(result, *, method="getTransaction"):
