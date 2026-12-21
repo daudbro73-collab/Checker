@@ -264,6 +264,7 @@ jobs:
             --cov=services.deposit_keys --cov=services.token_security \
             --cov=services.http_client --cov=services.ton_service \
             --cov=services.report_v2 --cov=services.solana_service \
+            --cov=services.deep_graph --cov=services.known_entities \
             --cov-report=term-missing --cov-fail-under=80
 
       # A skipped restore test means backups are unverified, which is the whole

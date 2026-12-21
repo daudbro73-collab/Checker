@@ -89,6 +89,11 @@ class DeepGraphService:
                 # Sort by value descending to pick highest flow counterparties
                 valid_txs = []
                 for tx in res:
+                    if not isinstance(tx, dict):
+                        # An explorer answering `[null]` or a string used to
+                        # raise `AttributeError` out of the whole expansion, so
+                        # /graph/deep returned 500 instead of what it had.
+                        continue
                     src = str(tx.get("source") or "").strip()
                     dst = str(tx.get("target") or "").strip()
                     if not src or not dst or src.lower() == dst.lower():
