@@ -11,8 +11,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
-import httpx
-
+from services.http_client import get_http_client
 from services.solana_address import validate_solana_address
 
 logger = logging.getLogger("aml.solana_service")
@@ -30,6 +29,36 @@ _SPAM_KEYWORDS = re.compile(
     r"(t\.me/|claim|airdrop|free\s*sol|free\s*usdt|bonus|gift|giveaway|reward|drainer|presale|whitelist|\.io|\.xyz|\.top|\.click)",
     re.IGNORECASE,
 )
+
+
+def _safe_float(value, default: float = 0.0) -> float:
+    """Number from an untrusted JSON value instead of raising on it."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def usdt_transfer_amount(info: Dict[str, Any], token_balance: Optional[Dict[str, Any]]) -> float:
+    """USDT amount from a parsed spl-token transfer instruction.
+
+    `transferChecked` carries a `tokenAmount` with the UI value; plain
+    `transfer` carries a raw integer, and its decimals live on the token
+    account (`postTokenBalances[].uiTokenAmount.decimals`). Guessing 1e6 by
+    "if the number looks big" was how a 9-decimal token became a 1000x payment.
+    """
+    amount = info.get("tokenAmount")
+    if isinstance(amount, dict) and amount.get("uiAmount") is not None:
+        return _safe_float(amount.get("uiAmount"))
+    raw = info.get("amount")
+    if raw is None:
+        return 0.0
+    decimals = 6
+    if isinstance(token_balance, dict):
+        ui = token_balance.get("uiTokenAmount") or {}
+        if isinstance(ui, dict) and ui.get("decimals") is not None:
+            decimals = int(_safe_float(ui.get("decimals"), 6))
+    return _safe_float(raw) / (10 ** decimals)
 
 
 class SolanaRPCUnavailable(RuntimeError):
@@ -58,10 +87,12 @@ class SolanaService:
             "params": params,
         }
         answered = False
+        # Shared client: a wallet check makes up to eight RPC calls, and this
+        # used to open a fresh client (and a fresh TLS handshake) for each one.
+        client = get_http_client()
         for endpoint in cls.RPC_ENDPOINTS:
             try:
-                async with httpx.AsyncClient(timeout=timeout) as client:
-                    resp = await client.post(endpoint, json=payload)
+                resp = await client.post(endpoint, json=payload, timeout=timeout)
                 if resp.status_code != 200:
                     logger.warning("Solana RPC HTTP %s from %s on %s", resp.status_code, endpoint, method)
                     continue
@@ -128,7 +159,7 @@ class SolanaService:
         # 2. SPL Token Accounts (USDT, USDC, Fake Tokens)
         balance_usdt = 0.0
         balance_usdc = 0.0
-        fake_tokens = []
+        unverified_tokens = []
         token_accounts_res = await cls._rpc_call(
             "getTokenAccountsByOwner",
             [address, {"programId": TOKEN_PROGRAM_ID}, {"encoding": "jsonParsed"}]
@@ -147,16 +178,18 @@ class SolanaService:
                     elif mint == USDC_SOL_MINT:
                         balance_usdc += ui_amt
                     elif ui_amt > 0:
-                        # Check for fake USDT / scam tokens
-                        token_str = str(info).lower()
-                        if "usdt" in token_str or "tether" in token_str:
-                            fake_tokens.append({
-                                "symbol": "USDT",
-                                "impersonating": "USDT",
-                                "contract": mint,
-                                "balance": ui_amt,
-                                "note": f"Поддельный SPL-токен USDT с неофициальным минт-контрактом {mint[:8]}...",
-                            })
+                        # Every other SPL token is reported as unverified, not as
+                        # a fake. The old check searched `str(info)` for "usdt"
+                        # — a mint address does not carry a ticker, so it could
+                        # never fire: real copycat tokens were never flagged,
+                        # and the list was always empty.
+                        # Reading a ticker needs Metaplex metadata, which this
+                        # service does not fetch (documented gap).
+                        unverified_tokens.append({
+                            "contract": mint,
+                            "balance": ui_amt,
+                            "note": "Символ SPL-токена не читается: минт-адрес не содержит тикера",
+                        })
                 except Exception as e:
                     logger.debug("Error parsing Solana token account: %s", e)
 
@@ -188,7 +221,6 @@ class SolanaService:
                 })
 
         # Enrich up to 5 recent transactions with actual amounts and counterparties
-        enriched_count = 0
         for tx in tx_list[:5]:
             sig = tx["hash"]
             try:
@@ -210,18 +242,34 @@ class SolanaService:
                         tx["from"] = sender
                         if len(keys) > 1 and sender.lower() == address.lower():
                             tx["to"] = keys[1]
-                        
-                        # Calculate SOL transfer value from pre/post balances
-                        pre_bals = meta.get("preBalances", [])
-                        post_bals = meta.get("postBalances", [])
-                        if len(pre_bals) > 0 and len(post_bals) > 0:
-                            diff = abs(pre_bals[0] - post_bals[0]) / 1e9
-                            tx["value"] = f"{diff:.4f} SOL"
-                        enriched_count += 1
+
+                        # The wallet's own balance change, not accountKeys[0].
+                        # For an incoming transfer accountKeys[0] is the sender,
+                        # so the old code showed the sender's outflow (plus its
+                        # fee) as the amount this wallet received.
+                        pre_bals = meta.get("preBalances") or []
+                        post_bals = meta.get("postBalances") or []
+                        wallet_index = next(
+                            (i for i, key in enumerate(keys) if key.lower() == address.lower()),
+                            None,
+                        )
+                        if (wallet_index is not None
+                                and wallet_index < len(pre_bals)
+                                and wallet_index < len(post_bals)):
+                            delta = (post_bals[wallet_index] - pre_bals[wallet_index]) / 1e9
+                            if delta < 0 and wallet_index == 0:
+                                # The fee payer's delta includes the network fee,
+                                # which was not sent to the counterparty.
+                                delta += _safe_float(meta.get("fee")) / 1e9
+                            tx["value"] = f"{abs(delta):.4f} SOL"
+                            tx["direction"] = "in" if delta > 0 else "out"
                 except Exception as e:
                     logger.debug("Failed parsing Solana tx %s: %s", sig, e)
 
-        tx_count = len(sig_res) if sig_res else len(tx_list)
+        # Signatures we actually kept. Counting the raw list included the spam
+        # entries the filter had just dropped, so a wallet with 20 spam memos
+        # showed 20 transactions and an empty history.
+        tx_count = len(tx_list)
 
         return {
             "chain": "SOL",
@@ -232,7 +280,12 @@ class SolanaService:
             "balance_native_symbol": "SOL",
             "balance_usdt": round(balance_usdt, 2),
             "balance_usdc": round(balance_usdc, 2),
-            "fake_tokens": fake_tokens,
+            # Kept for the risk engine, which escalates any entry to CRITICAL.
+            # Solana gives us no ticker, so nothing here is provably a fake:
+            # see `unverified_tokens` and `token_metadata_available`.
+            "fake_tokens": [],
+            "unverified_tokens": unverified_tokens,
+            "token_metadata_available": False,
             "tx_count": tx_count,
             "tx_list": tx_list,
             "spam_transactions_filtered": spam_filtered,
@@ -323,34 +376,56 @@ class SolanaService:
                         "memo": cls._extract_memo(msg),
                     }
 
-        # 2. Check parsed instructions (spl-token transfer / transferChecked)
-        instructions = msg.get("instructions", []) + (meta.get("innerInstructions", []) or [])
+        # 2. Parsed instructions (spl-token transfer / transferChecked)
+        #
+        # The instruction's `destination` is a token account (ATA), not a
+        # wallet, so it can only be matched to the deposit address through the
+        # owner recorded in postTokenBalances. The previous version compared the
+        # ATA with the wallet address and, when that failed, fell through an
+        # `or` whose second half (`authority != expected_dest`) is true for
+        # essentially every transfer. Repro before this fix: a transfer of a
+        # self-minted token to the attacker's own address returned
+        # {"verified": True, "amount": 50.0, "currency": "USDT"} — enough to
+        # credit a balance through /payments/confirm.
+        instructions = list(msg.get("instructions") or []) + list(meta.get("innerInstructions") or [])
+        balances_by_index = {}
+        for entry in post_tokens:
+            if isinstance(entry, dict) and entry.get("accountIndex") is not None:
+                balances_by_index[entry["accountIndex"]] = entry
+        key_index = {str(key): i for i, key in enumerate(account_keys)}
+
         for item in instructions:
-            ixs = item.get("instructions", [item]) if "instructions" in item else [item]
+            if not isinstance(item, dict):
+                continue
+            ixs = item.get("instructions") if isinstance(item.get("instructions"), list) else [item]
             for ix in ixs:
                 parsed = ix.get("parsed") if isinstance(ix, dict) else None
-                if isinstance(parsed, dict) and parsed.get("type") in ("transfer", "transferChecked"):
-                    info = parsed.get("info", {})
-                    dest = info.get("destination", "")
-                    amt_str = (
-                        info.get("tokenAmount", {}).get("uiAmount")
-                        if "tokenAmount" in info
-                        else info.get("amount")
-                    )
-                    if dest.lower() == expected_dest.lower() or info.get("authority", "").lower() != expected_dest.lower():
-                        try:
-                            amt = float(amt_str or 0)
-                            if amt > 1000 and "tokenAmount" not in info:
-                                amt = amt / 1e6
-                            if amt > 0:
-                                return {
-                                    "verified": True,
-                                    "amount": amt,
-                                    "currency": "USDT",
-                                    "sender": sender,
-                                    "memo": cls._extract_memo(msg),
-                                }
-                        except Exception:
-                            pass
+                if not isinstance(parsed, dict):
+                    continue
+                if parsed.get("type") not in ("transfer", "transferChecked"):
+                    continue
+                info = parsed.get("info") or {}
+                if not isinstance(info, dict):
+                    continue
+                dest_account = str(info.get("destination") or "")
+                index = key_index.get(dest_account)
+                token_balance = balances_by_index.get(index) if index is not None else None
+                mint = str(info.get("mint") or (token_balance or {}).get("mint") or "")
+                owner = str((token_balance or {}).get("owner") or "")
+                # Only USDT, and only when the receiving token account provably
+                # belongs to the deposit address.
+                if mint != USDT_SOL_MINT:
+                    continue
+                if owner.lower() != expected_dest.lower():
+                    continue
+                amt = round(usdt_transfer_amount(info, token_balance), 2)
+                if amt > 0:
+                    return {
+                        "verified": True,
+                        "amount": amt,
+                        "currency": "USDT",
+                        "sender": sender,
+                        "memo": cls._extract_memo(msg),
+                    }
 
         return {"verified": False, "error": "No matching USDT transfer to payment address"}
