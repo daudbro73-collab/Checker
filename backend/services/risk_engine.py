@@ -1,16 +1,41 @@
 """
 Risk scoring v2:
 - exposure-weighted counterparties (not raw counts)
-- dust filter
+- dust filter (in USD, see services/prices.py)
 - pure behavioural heuristics capped at CAUTION
 - source severity matrix
 """
 import time
 from time_utils import utcnow
 
+from services.prices import to_usd
+
 
 DUST_USD = 10.0
 DUST_PCT = 0.005  # 0.5% of wallet volume
+
+
+def to_usd_amount(value) -> float:
+    """USD value used by the dust filter and the exposure ratio.
+
+    Unpriced assets fall back to 0.0: an unknown token must not silently add
+    "one dollar per unit" to the denominator and dilute the exposure share.
+    """
+    usd = to_usd(value)
+    return float(usd) if usd is not None else 0.0
+
+
+def in_window(ts: float, now: float, window: float) -> bool:
+    """True when a timestamp is inside the window.
+
+    `ts == 0` means the explorer did not give us a time (Blockscout token
+    transfers). Those transactions are in the latest page of results, so they
+    are treated as recent instead of being dropped — dropping them would delete
+    the stablecoin flow, i.e. most of the money.
+    """
+    if ts <= 0:
+        return True
+    return (now - ts) <= window
 
 
 def calculate_risk_score(sanctions_data, chain_data, address: str = ""):
@@ -144,16 +169,34 @@ def calculate_risk_score(sanctions_data, chain_data, address: str = ""):
 
     inbound = []
     for tx in tx_list:
+        if not isinstance(tx, dict):
+            continue
         try:
             val = float(str(tx.get("value", "0")).split()[0])
         except ValueError:
             val = 0.0
-        ts = float(tx.get("timestamp") or 0)
+        try:
+            ts = float(tx.get("timestamp") or 0)
+        except (TypeError, ValueError):
+            ts = 0.0
         direction = "in" if (tx.get("to") or "").lower() == addr_l else "out"
-        inbound.append({"value": val, "timestamp": ts, "direction": direction, "from": tx.get("from"), "to": tx.get("to")})
+        inbound.append({
+            "value": val,
+            # Native units and dollars are different units; adding 5 ETH to
+            # 5 USDT was how the "share of inbound volume" became a number
+            # nobody could reproduce.
+            "usd": to_usd_amount(tx.get("value")),
+            "timestamp": ts,
+            "direction": direction,
+            "from": tx.get("from"),
+            "to": tx.get("to"),
+        })
 
-    total_in_90 = sum(t["value"] for t in inbound if t["direction"] == "in" and (now - t["timestamp"]) <= window) or 0.0
-    # Dust filter helper
+    total_in_90 = sum(
+        t["usd"] for t in inbound
+        if t["direction"] == "in" and in_window(t["timestamp"], now, window)
+    ) or 0.0
+    # Dust filter helper — argument is USD, not native units.
     def is_dust(val: float) -> bool:
         if val < DUST_USD:
             return True
@@ -167,15 +210,26 @@ def calculate_risk_score(sanctions_data, chain_data, address: str = ""):
     for ev in events:
         if ev.get("direction") != "in":
             continue
-        val = float(ev.get("value") or 0)
+        # Prefer the USD figure the pipeline attached to the event; legacy
+        # events only carry a native amount, which is treated as USD (this is
+        # what the old code assumed for every asset, and it is only right for
+        # stablecoins).
+        try:
+            usd = float(ev.get("usd")) if ev.get("usd") is not None else to_usd_amount(ev.get("value"))
+        except (TypeError, ValueError):
+            usd = 0.0
         ts = float(ev.get("timestamp") or 0)
-        if (now - ts) > window:
+        if not in_window(ts, now, window):
             # time decay: older than 90d ignored for exposure %
             continue
-        if is_dust(val):
+        if is_dust(usd):
             meta["dust_filtered"] += 1
             continue
-        age_days = max(0, (now - ts) / 86400)
+        # A missing timestamp means "recent", not "from the beginning of
+        # time": the row is in the latest page the explorer returned. Decaying
+        # it to the 0.25 floor while counting it as in-window contradicted the
+        # window rule two lines above.
+        age_days = 0.0 if ts <= 0 else max(0.0, (now - ts) / 86400)
         decay = max(0.25, 1.0 - (age_days / 365.0))  # linear-ish decay over a year
         weight = 1.0
         cat = (ev.get("category") or "").lower()
@@ -186,7 +240,7 @@ def calculate_risk_score(sanctions_data, chain_data, address: str = ""):
             weight = 0.7
         else:
             weight = 0.5
-        risky_in += val * decay * weight
+        risky_in += usd * decay * weight
 
     exposure_pct = (risky_in / total_in_90 * 100) if total_in_90 > 0 else 0.0
     meta["exposure_pct_in_90d"] = round(exposure_pct, 2)

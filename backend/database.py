@@ -225,6 +225,9 @@ class AddressMonitor(Base):
     last_level = Column(String, nullable=True)
     last_checked_at = Column(DateTime, nullable=True)
     notify_telegram = Column(Boolean, default=True)
+    # Per-monitor e-mail opt-in. Default False: never write to an address the
+    # user did not ask us to use.
+    notify_email = Column(Boolean, default=False, nullable=False, server_default="0")
     active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=utcnow)
 

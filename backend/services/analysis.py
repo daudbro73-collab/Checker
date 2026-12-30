@@ -14,8 +14,10 @@ from services.chain import ChainService
 from services.graph import build_graph_data
 from services.live_signals import fetch_live_signals
 from services.redis_client import cache_get, cache_set, cache_delete
+from services.prices import format_usd, to_usd
 from services.risk_engine import calculate_risk_score
 from services.sanctions import bulk_check_sanctions, check_sanctions
+from services.volumes import compute_flow_usd
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -185,6 +187,14 @@ async def analyze_wallet(address: str, chain: str, db=None) -> dict[str, Any]:
         if receiver and receiver != addr_l:
             counterparties.add(receiver)
 
+    # Report KPIs: inflow/outflow in USD over the same 90-day window the risk
+    # engine scores. Computed from the transactions we already fetched.
+    flow = compute_flow_usd(tx_list, address)
+    chain_data["flow_usd"] = flow
+    chain_data["inflow_usd"] = format_usd(flow["inflow_usd"])
+    chain_data["outflow_usd"] = format_usd(flow["outflow_usd"])
+    chain_data["flow_unpriced"] = flow["unpriced"]
+
     counter_sanctions = bulk_check_sanctions(list(counterparties))
 
     # ── Labels: используем переданную сессию (нет N+2 запросов) ──
@@ -211,6 +221,9 @@ async def analyze_wallet(address: str, chain: str, db=None) -> dict[str, Any]:
                     sanctioned_volumes.append({
                         "address": addr,
                         "value": val,
+                        # Native units ("value") and dollars side by side: the
+                        # exposure maths must not add 5 ETH to 5 USDT.
+                        "usd": to_usd(tx.get("value")),
                         "timestamp": tx.get("timestamp", 0),
                         "direction": "in" if (tx.get("to") or "").lower() == address.lower() else "out",
                         "category": info.get("category"),

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -431,3 +432,86 @@ def test_a_sanctions_hit_is_a_failure_whatever_the_checked_flag_says():
     row = next(c for c in out["cex_profile"]["criteria"] if "Санкционные" in c["name"])
     assert row["passed"] is False
     assert row["note"] == "Обнаружено совпадение"
+
+
+# ───────────────────── flow KPIs and exposure units ─────────────────────
+
+@pytest.mark.asyncio
+async def test_the_pipeline_produces_the_volumes_the_report_prints(monkeypatch):
+    """The PDF's two KPIs read `chain_data["inflow_usd"]`; nothing ever wrote
+    it, so the page showed "—" under both labels."""
+    chain = {
+        **CHAIN_OK,
+        "tx_list": [
+            {"from": OTHER, "to": ADDRESS.lower(), "value": "1500 USDT", "timestamp": int(time.time()) - 3600},
+            {"from": ADDRESS.lower(), "to": OTHER, "value": "0.5 ETH", "timestamp": int(time.time()) - 3600},
+        ],
+    }
+    patch_pipeline(monkeypatch, chain_data=dict(chain))
+
+    result = await analysis.analyze_wallet(ADDRESS, "ETH")
+
+    assert result["chain_data"]["inflow_usd"].startswith("$")
+    assert result["chain_data"]["flow_usd"]["inflow_usd"] == pytest.approx(1500.0)
+
+
+@pytest.mark.asyncio
+async def test_an_unpriced_token_is_counted_not_converted(monkeypatch):
+    chain = {
+        **CHAIN_OK,
+        "tx_list": [
+            {"from": OTHER, "to": ADDRESS.lower(), "value": "100 USDT", "timestamp": int(time.time()) - 3600},
+            {"from": OTHER, "to": ADDRESS.lower(), "value": "900 SCRAP", "timestamp": int(time.time()) - 3600},
+        ],
+    }
+    patch_pipeline(monkeypatch, chain_data=dict(chain))
+
+    result = await analysis.analyze_wallet(ADDRESS, "ETH")
+    chain_data = result["chain_data"]
+
+    assert chain_data["flow_unpriced"] == 1
+    assert chain_data["flow_usd"]["inflow_usd"] == pytest.approx(100.0)
+
+
+@pytest.mark.asyncio
+async def test_a_sanctions_event_carries_both_native_and_usd_amounts(monkeypatch):
+    chain = {
+        **CHAIN_OK,
+        "tx_list": [
+            {"from": SANCTIONED_CP, "to": ADDRESS.lower(), "value": "5 ETH", "timestamp": int(time.time()) - 3600},
+        ],
+    }
+    patch_pipeline(
+        monkeypatch,
+        chain_data=dict(chain),
+        bulk={SANCTIONED_CP: {"is_sanctioned": True, "category": "Sanctions", "source": "OFAC"}},
+    )
+
+    result = await analysis.analyze_wallet(ADDRESS, "ETH")
+    chain_data = result["chain_data"]
+    event = chain_data["counterparty_sanctions"]["exposure_events"][0]
+
+    assert event["value"] == pytest.approx(5.0)          # native ETH
+    assert event["usd"] == pytest.approx(5 * 2500.0)     # dollars
+
+
+@pytest.mark.asyncio
+async def test_an_unparseable_sanctioned_amount_does_not_crash_the_pipeline(monkeypatch):
+    chain = {
+        **CHAIN_OK,
+        "tx_list": [
+            {"from": SANCTIONED_CP, "to": ADDRESS.lower(), "value": "garbage", "timestamp": int(time.time()) - 3600},
+        ],
+    }
+    patch_pipeline(
+        monkeypatch,
+        chain_data=dict(chain),
+        bulk={SANCTIONED_CP: {"is_sanctioned": True, "category": "Sanctions", "source": "OFAC"}},
+    )
+
+    result = await analysis.analyze_wallet(ADDRESS, "ETH")
+    chain_data = result["chain_data"]
+    event = chain_data["counterparty_sanctions"]["exposure_events"][0]
+
+    assert event["value"] == 0
+    assert event["usd"] is None

@@ -23,6 +23,10 @@
 - `TREASURY_ADDRESS_*` — чистые холодные кошельки для вывода средств
 - `DATABASE_URL` / `REDIS_URL` (compose задаёт сам)
 - `TRONGRID_API_KEY` (рекомендуется для TronGrid Pro)
+- `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` / `SMTP_FROM` — **опционально**.
+  Без `SMTP_HOST` e-mail-алертов нет, работает только Telegram. Почта включается
+  отдельно для каждого монитора (`notify_email`), существующие мониторы не
+  начинают получать письма сами.
 - `TRUSTED_PROXIES` — адреса, от которых принимается `X-Forwarded-For`. По умолчанию
   `127.0.0.1,::1,172.16.0.0/12`: nginx с хоста заходит в контейнер с адреса
   docker-моста (`172.17.0.1`), а не с loopback. Если перед приложением стоит свой

@@ -502,3 +502,46 @@ def test_i18n_tables_have_the_same_keys():
     base = set(rv.REPORT_I18N["ru"])
     for lang, table in rv.REPORT_I18N.items():
         assert set(table) == base, (lang, set(table) ^ base)
+
+
+# ───────────────────── the two KPI numbers ─────────────────────
+# The labels "входящий/исходящий объём" were on the page from the first version
+# and the values were "—", because nothing in the pipeline ever produced them.
+
+def test_the_kpis_print_the_measured_dollar_volumes(canvas):
+    c = render(canvas, chain_data={"inflow_usd": "$12,345", "outflow_usd": "$0"})
+
+    assert "$12,345" in c.text
+    assert "$0" in c.text
+
+
+def test_a_missing_volume_stays_a_dash(canvas):
+    c = render(canvas, chain_data={"inflow_usd": None, "outflow_usd": None})
+
+    assert rv.REPORT_I18N["ru"]["no_data"] in c.text
+
+
+def test_unpriced_transfers_are_marked_and_explained(canvas):
+    c = render(canvas, chain_data={"inflow_usd": "$100", "flow_unpriced": 3})
+
+    assert "$100*" in c.text
+    assert rv.REPORT_I18N["ru"]["flow_note"].format(n=3) in c.text
+
+
+def test_no_asterisk_when_everything_was_priced(canvas):
+    c = render(canvas, chain_data={"inflow_usd": "$100", "flow_unpriced": 0})
+
+    assert "$100*" not in c.text
+    assert rv.REPORT_I18N["ru"]["flow_note"].format(n=1) not in c.text
+
+
+def test_a_broken_unpriced_counter_does_not_break_the_page(canvas):
+    c = render(canvas, chain_data={"inflow_usd": "$100", "flow_unpriced": "n/a"})
+
+    assert "$100" in c.text
+
+
+def test_every_language_can_explain_an_unpriced_transfer():
+    for lang, tr in rv.REPORT_I18N.items():
+        assert "{n}" in tr["flow_note"], lang
+        assert tr["flow_note"].format(n=7)

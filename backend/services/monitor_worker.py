@@ -14,6 +14,7 @@ import logging
 from config import get_settings
 from database import AddressMonitor, SessionLocal, User
 from services.analysis import analyze_wallet
+from services.email_notify import send_alert
 from services.http_client import get_http_client
 
 settings = get_settings()
@@ -35,6 +36,15 @@ async def _notify_telegram(telegram_id: int, text: str) -> bool:
     except Exception as e:
         logger.warning("[monitor] telegram notify failed: %s", e)
         return False
+
+
+async def _notify_email(email: str, subject: str, text: str) -> bool:
+    """Same alert, second channel. No-op unless SMTP is configured and the
+    monitor asked for e-mail."""
+    if not email:
+        return False
+    lines = [line for line in str(text or "").splitlines()[1:] if line.strip()]
+    return await send_alert(email, subject, lines)
 
 
 def _short(addr: str) -> str:
@@ -65,9 +75,11 @@ async def recheck_monitor(db, monitor: AddressMonitor) -> dict:
     db.commit()
 
     notified = False
-    if changed and monitor.notify_telegram and user and user.telegram_id:
+    notified_email = False
+    if changed:
         name = monitor.label or _short(monitor.address)
         if prev_level is None:
+            subject = f"AML Guard: monitoring started — {name}"
             text = (
                 f"AML Guard monitor set\n"
                 f"{name} ({monitor.chain})\n"
@@ -75,6 +87,7 @@ async def recheck_monitor(db, monitor: AddressMonitor) -> dict:
                 f"We will notify you if risk changes."
             )
         else:
+            subject = f"AML Guard alert: {name} is now {level}"
             text = (
                 f"⚠ AML Guard alert\n"
                 f"{name} ({monitor.chain})\n"
@@ -82,7 +95,10 @@ async def recheck_monitor(db, monitor: AddressMonitor) -> dict:
                 f"Open Mini App to re-check before sending funds.\n"
                 f"(Informational — not legal advice)"
             )
-        notified = await _notify_telegram(int(user.telegram_id), text)
+        if monitor.notify_telegram and user and user.telegram_id:
+            notified = await _notify_telegram(int(user.telegram_id), text)
+        if getattr(monitor, "notify_email", False) and user and getattr(user, "email", None):
+            notified_email = await _notify_email(user.email, subject, text)
 
     return {
         "id": monitor.id,
@@ -92,6 +108,7 @@ async def recheck_monitor(db, monitor: AddressMonitor) -> dict:
         "level": level,
         "changed": changed,
         "notified": notified,
+        "notified_email": notified_email,
     }
 
 
@@ -125,6 +142,7 @@ async def run_monitor_pass(limit: int = 50) -> dict:
             "checked": len(results),
             "changed": sum(1 for r in results if r.get("changed")),
             "notified": sum(1 for r in results if r.get("notified")),
+            "notified_email": sum(1 for r in results if r.get("notified_email")),
             "results": results,
         }
     finally:
@@ -139,8 +157,9 @@ async def monitor_loop():
         try:
             report = await run_monitor_pass()
             logger.info(
-                "[monitor] checked=%s changed=%s notified=%s",
+                "[monitor] checked=%s changed=%s notified=%s email=%s",
                 report.get('checked'), report.get('changed'), report.get('notified'),
+                report.get('notified_email'),
             )
         except Exception as e:
             logger.error("[monitor] pass failed: %s", e, exc_info=True)
