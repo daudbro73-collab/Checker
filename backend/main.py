@@ -12,7 +12,7 @@ from time_utils import iso_utc, utcnow
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from slowapi import _rate_limit_exceeded_handler
@@ -656,6 +656,34 @@ async def verify_report_api(request: Request, query: str, db: Session = Depends(
         "expires_at": iso_utc(row.share_expires_at),
         "verification_url": f"{settings.VERIFY_BASE_URL}/{row.report_id}",
     }
+
+
+@app.get("/api/v1/docs", include_in_schema=False)
+@limiter.limit(settings.RATE_LIMIT_API_CHECK)
+def api_docs_page(request: Request):
+    """Reference for paying API customers.
+
+    The public app runs with `openapi_url=None`, so a $199/month customer used
+    to get a key and no contract. This page renders the same schema without
+    publishing it: the endpoint list is readable, the request/response shapes
+    are fetched with the key from the browser and never left in a URL.
+    """
+    from api_docs import render_docs_html
+
+    return HTMLResponse(
+        render_docs_html(app.openapi(), title="AML Guard API"),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/v1/openapi.json", include_in_schema=False)
+@limiter.limit(settings.RATE_LIMIT_API_CHECK)
+async def api_schema(request: Request, api_user=Depends(get_api_user)):
+    """OpenAPI 3.1 schema, gated by `X-API-Key`."""
+    return JSONResponse(
+        app.openapi(),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/graph/deep")

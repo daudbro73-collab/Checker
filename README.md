@@ -124,8 +124,14 @@ The whole thing is exposed as a **REST API** and embedded as a **Telegram Mini A
 | `GET` | `/api/v1/verify/{id}` | — | Public report verification |
 | `GET` | `/graph/deep` | 🔒 | Multi-hop graph (depth, filters) |
 | `POST` | `/monitors/` | 🔒 | Subscribe to wallet monitoring |
+| `GET` | `/api/v1/docs` | — | API reference page (endpoint list public, shapes need a key) |
+| `GET` | `/api/v1/openapi.json` | 🔑 | OpenAPI 3.1 schema |
 
-Full interactive docs: `http://localhost:8000/docs`
+Interactive docs are **off in production** (`docs_url=None`, `openapi_url=None`): the
+endpoint map is not public. Paying API customers get the same schema at
+`/api/v1/openapi.json` by sending `X-API-Key`, and a dependency-free reference page at
+`/api/v1/docs` — no Swagger bundle from a CDN, and the key never travels in a URL.
+Locally (`ENVIRONMENT=development`) the stock `/docs` is still available.
 
 ---
 
@@ -296,14 +302,14 @@ CI runs the same suite on every push via `.github/workflows/ci.yml`:
 `requirements.lock` and fails if `requirements.txt` resolves to different
 versions, so the deploy path is the one that gets tested. A separate job runs
 `pip-audit -r requirements.lock --strict`, so a known CVE in the pinned set fails
-the build instead of shipping. Coverage is gated for the thirty-one modules a verdict, a
-deposit, a sweep decision or a backup is built from — `chain`, `analysis`, `deposit_pool`,
+the build instead of shipping. Coverage is gated for the thirty-six modules a verdict, a
+deposit, a sweep decision or a backup is built from — `chain`, `analysis`, `risk_engine`, `deposit_pool`,
 `deposit_screening`, `graph`, `graph_expander`, `live_signals`, `billing`,
 `payments.stars`, `bot`, `redis_client`, `main`, the `worker` and its
 `monitor_worker`/`treasury_worker` jobs, `sync_worker`, `sanctions`, `deposit_keys`, `token_security`, `http_client`, `ton_service`, `report_v2`, `solana_service`, `deep_graph`, `known_entities`,
-`scripts.backup_db`, and the
+`prices`, `volumes`, `email_notify`, `api_docs`, `scripts.backup_db`, and the
 `auth`/`payments`/`monitors`/`account`/`admin`
-routers — `--cov-fail-under=80` (currently 89–100% each, 95.66% combined) — so they
+routers — `--cov-fail-under=80` (currently 89–100% each, 95.41% combined) — so they
 cannot silently drift back to untested. A third
 group of tests reads the deployment files themselves: every `COPY` in the
 Dockerfile resolves, ports agree between image, compose and healthcheck, compose

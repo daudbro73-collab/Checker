@@ -59,7 +59,7 @@ def _user(telegram_id="auto"):
 
 
 def _monitor(user_id, *, last_score=None, last_level=None, notify=True,
-             address=TRON, checked_at=None, active=True):
+             address=TRON, checked_at=None, active=True, notify_email=False):
     db = SessionLocal()
     m = AddressMonitor(
         user_id=user_id,
@@ -67,6 +67,7 @@ def _monitor(user_id, *, last_score=None, last_level=None, notify=True,
         chain="TRON",
         label="Counterparty",
         notify_telegram=notify,
+        notify_email=notify_email,
         active=active,
         last_score=last_score,
         last_level=last_level,
@@ -89,7 +90,7 @@ def _analysis(score=10, level="SAFE", error=None):
     return fake
 
 
-def _run(monitor_id, monkeypatch, sent=None, **analysis):
+def _run(monitor_id, monkeypatch, sent=None, sent_email=None, telegram_ok=True, **analysis):
     import asyncio
 
     monkeypatch.setattr(mw, "analyze_wallet", _analysis(**analysis))
@@ -97,9 +98,15 @@ def _run(monitor_id, monkeypatch, sent=None, **analysis):
     async def fake_notify(telegram_id, text):
         if sent is not None:
             sent.append((telegram_id, text))
+        return telegram_ok
+
+    async def fake_email(address, subject, text):
+        if sent_email is not None:
+            sent_email.append((address, subject, text))
         return True
 
     monkeypatch.setattr(mw, "_notify_telegram", fake_notify)
+    monkeypatch.setattr(mw, "_notify_email", fake_email)
     db = SessionLocal()
     try:
         monitor = db.get(AddressMonitor, monitor_id)
@@ -388,3 +395,70 @@ def test_the_notifier_reports_a_non_200_answer(monkeypatch):
 def test_the_source_has_no_syntax_errors():
     source = Path(mw.__file__).read_text(encoding="utf-8")
     ast.parse(source)
+
+
+# ───────────────────────────── e-mail channel ─────────────────────────────
+# Telegram was the only channel; a compliance officer without Telegram enabled a
+# monitor and never heard from it again.
+
+def test_email_is_sent_when_the_monitor_opted_in(monkeypatch):
+    user = _user()
+    monitor_id = _monitor(user.id, last_score=20, last_level="SAFE", notify_email=True)
+    sent_email = []
+
+    result = _run(monitor_id, monkeypatch, sent_email=sent_email, score=90, level="CRITICAL")
+
+    assert result["notified_email"] is True
+    assert len(sent_email) == 1
+    address, subject, text = sent_email[0]
+    assert address == user.email
+    assert "CRITICAL" in subject
+    assert "SAFE 20 → CRITICAL 90" in text
+
+
+def test_email_is_not_sent_without_opt_in(monkeypatch):
+    user = _user()
+    monitor_id = _monitor(user.id, last_score=20, last_level="SAFE", notify_email=False)
+    sent_email = []
+
+    result = _run(monitor_id, monkeypatch, sent_email=sent_email, score=90, level="CRITICAL")
+
+    assert result["notified_email"] is False
+    assert sent_email == []
+
+
+def test_both_channels_fire_for_a_level_change(monkeypatch):
+    user = _user()
+    monitor_id = _monitor(user.id, last_score=20, last_level="SAFE", notify_email=True)
+    sent, sent_email = [], []
+
+    result = _run(monitor_id, monkeypatch, sent=sent, sent_email=sent_email,
+                  score=90, level="CRITICAL")
+
+    assert result["notified"] is True
+    assert result["notified_email"] is True
+    assert len(sent) == 1 and len(sent_email) == 1
+
+
+def test_a_dead_telegram_does_not_silence_the_email(monkeypatch):
+    user = _user()
+    monitor_id = _monitor(user.id, last_score=20, last_level="SAFE", notify_email=True)
+    sent_email = []
+
+    result = _run(monitor_id, monkeypatch, sent_email=sent_email, telegram_ok=False,
+                  score=90, level="CRITICAL")
+
+    assert result["notified"] is False
+    assert result["notified_email"] is True
+    assert len(sent_email) == 1
+
+
+def test_a_quiet_recheck_sends_no_e_mail(monkeypatch):
+    user = _user()
+    monitor_id = _monitor(user.id, last_score=20, last_level="SAFE", notify_email=True)
+    sent_email = []
+
+    result = _run(monitor_id, monkeypatch, sent_email=sent_email, score=21, level="SAFE")
+
+    assert result["changed"] is False
+    assert sent_email == []

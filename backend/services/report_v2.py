@@ -131,6 +131,7 @@ REPORT_I18N = {
         "exposure_clean": "• Биржи / чистые потоки",
         "exposure_none": "• Экспозиция не измерена",
         "no_data": "—",
+        "flow_note": '* {n} перевод(ов) в активах без эталонного курса к USD не вошли в объёмы выше.',
         "recs_title": "ЧТО ДЕЛАТЬ — РЕКОМЕНДАЦИИ ДВИЖКА",
         "proof_title": "ВЕРИФИКАЦИЯ ОТЧЁТА · ДЕЙСТВИТЕЛЕН 7 ДНЕЙ (до {exp} UTC)",
         "proof_check_online": "Проверить подлинность:",
@@ -220,6 +221,7 @@ REPORT_I18N = {
         "exposure_clean": "• Exchanges / clean flows",
         "exposure_none": "• Exposure not measured",
         "no_data": "—",
+        "flow_note": '* {n} transfer(s) in assets without a reference USD rate are excluded from the volumes above.',
         "recs_title": "ACTIONABLE RECOMMENDATIONS",
         "proof_title": "REPORT VERIFICATION · VALID 7 DAYS (until {exp} UTC)",
         "proof_check_online": "Verify authenticity:",
@@ -309,6 +311,7 @@ REPORT_I18N = {
         "exposure_clean": "• Exchanges / flux propres",
         "exposure_none": "• Exposition non mesuree",
         "no_data": "—",
+        "flow_note": '* {n} transfert(s) en actifs sans taux USD de reference exclus des volumes ci-dessus.',
         "recs_title": "RECOMMANDATIONS ACTIONNABLES",
         "proof_title": "VERIFICATION DU RAPPORT · VALIDE 7 JOURS (jusqu'au {exp} UTC)",
         "proof_check_online": "Verifier l'authenticite :",
@@ -398,6 +401,7 @@ REPORT_I18N = {
         "exposure_clean": "• Exchanges / flujos limpios",
         "exposure_none": "• Exposicion no medida",
         "no_data": "—",
+        "flow_note": '* {n} transferencia(s) en activos sin tasa USD de referencia excluidas de los volumenes.',
         "recs_title": "RECOMENDACIONES PRACTICAS",
         "proof_title": "VERIFICACION DEL INFORME · VALIDO 7 DIAS (hasta {exp} UTC)",
         "proof_check_online": "Verificar autenticidad:",
@@ -487,6 +491,7 @@ REPORT_I18N = {
         "exposure_clean": "• منصات / تدفقات نظيفة",
         "exposure_none": "• لم يتم قياس التعرض",
         "no_data": "—",
+        "flow_note": '* تم استبعاد {n} تحويلاً بأصول بلا سعر مرجعي بالدولار من الأحجام أعلاه.',
         "recs_title": "توصيات المحرك الإجرائية",
         "proof_title": "التحقق من التقرير · صالح 7 أيام (حتى {exp} UTC)",
         "proof_check_online": "تحقق من صحة التقرير:",
@@ -942,9 +947,22 @@ def create_premium_pdf(filename, data):
     c.setStrokeColor(COLOR_BORDER)
     c.roundRect(box_x, box_y0, box_w, box_h, 6, fill=1, stroke=1)
 
+    # A KPI that silently drops part of the flow is a lie of omission; the
+    # asterisk and the footnote at the bottom of the page say how much.
+    flow_unpriced = 0
+    try:
+        flow_unpriced = int(chain_data.get("flow_unpriced") or 0)
+    except (TypeError, ValueError):
+        flow_unpriced = 0
+    mark = "*" if flow_unpriced else ""
+
+    def kpi_text(value):
+        text = value_or_dash(value, tr)
+        return text if text == tr.get("no_data") else f"{text}{mark}"
+
     kpis = [
-        (tr["kpi_inflow"], value_or_dash(chain_data.get("inflow_usd"), tr)),
-        (tr["kpi_outflow"], value_or_dash(chain_data.get("outflow_usd"), tr)),
+        (tr["kpi_inflow"], kpi_text(chain_data.get("inflow_usd"))),
+        (tr["kpi_outflow"], kpi_text(chain_data.get("outflow_usd"))),
     ]
 
     kpi_step = box_h / 2
@@ -1242,6 +1260,12 @@ def create_premium_pdf(filename, data):
     c.setFont(font_reg, 6.5)
     c.setFillColor(COLOR_TEXT_MUTED)
     draw_s(margin, bot_y, f"AML Guard · {report_id} · {tr['page_label']}")
+    if flow_unpriced:
+        c.setFont(font_reg, 5.5)
+        c.setFillColor(COLOR_TEXT_MUTED)
+        draw_s(margin, bot_y + 9, tr["flow_note"].format(n=flow_unpriced))
+        c.setFont(font_reg, 6.5)
+        c.setFillColor(COLOR_TEXT_MUTED)
     c.drawRightString(width - margin, bot_y, T(f"{tr['zero_log']} · verify.amlguard.io"))
 
     # SAVE STRICTLY 1-PAGE PDF

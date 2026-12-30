@@ -2,6 +2,7 @@
 Monitors router — address monitoring CRUD and status checks.
 Prefix: /auth (preserves /auth/monitors backward compatibility)
 """
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -15,12 +16,14 @@ from services.address_validation import validate_address
 
 router = APIRouter(prefix="/auth", tags=["monitors"])
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 class MonitorCreate(BaseModel):
     address: str
     chain: str = "ETH"
     label: Optional[str] = None
+    notify_email: bool = False
 
 
 @router.get("/monitors")
@@ -42,6 +45,7 @@ def list_monitors(current_user: User = Depends(get_current_user), db: Session = 
                 "last_level": m.last_level,
                 "last_checked_at": m.last_checked_at.isoformat() if m.last_checked_at else None,
                 "notify_telegram": m.notify_telegram,
+                "notify_email": bool(m.notify_email),
             }
             for m in rows
         ],
@@ -95,18 +99,24 @@ async def add_monitor(body: MonitorCreate, current_user: User = Depends(get_curr
         label=(body.label or "").strip()[:80] or None,
         active=True,
         notify_telegram=True,
+        notify_email=bool(body.notify_email),
     )
     db.add(m)
     db.commit()
     db.refresh(m)
 
-    # Baseline score now (free, not billed)
+    # Baseline score now (free, not billed). When it fails the monitor still
+    # exists but has no baseline, so the caller is told instead of being handed
+    # a "ok" and left to wonder why the first alert says "monitor set" a day
+    # later. `print` here also lost the message in a container's stdout.
+    baseline_error = None
     try:
         from services.monitor_worker import recheck_monitor
         await recheck_monitor(db, m)
         db.refresh(m)
     except Exception as e:
-        print(f"monitor baseline: {e}")
+        logger.warning("monitor %s baseline failed: %s", m.id, e, exc_info=True)
+        baseline_error = str(e)[:200]
 
     return {
         "status": "ok",
@@ -117,6 +127,9 @@ async def add_monitor(body: MonitorCreate, current_user: User = Depends(get_curr
             "label": m.label,
             "last_score": m.last_score,
             "last_level": m.last_level,
+            "notify_telegram": m.notify_telegram,
+            "notify_email": bool(m.notify_email),
+            "baseline_error": baseline_error,
         },
     }
 
@@ -136,6 +149,7 @@ def update_monitor(
     monitor_id: int,
     label: Optional[str] = None,
     notify_telegram: Optional[bool] = None,
+    notify_email: Optional[bool] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -146,5 +160,17 @@ def update_monitor(
         m.label = label.strip()[:80] or None
     if notify_telegram is not None:
         m.notify_telegram = notify_telegram
+    if notify_email is not None:
+        # Turning e-mail on without an address on the account would silently
+        # produce a monitor that never notifies, so say no right here.
+        if notify_email and not (current_user.email or "").strip():
+            raise HTTPException(status_code=400, detail="No e-mail on the account")
+        m.notify_email = notify_email
     db.commit()
-    return {"status": "ok", "id": m.id, "label": m.label, "notify_telegram": m.notify_telegram}
+    return {
+        "status": "ok",
+        "id": m.id,
+        "label": m.label,
+        "notify_telegram": m.notify_telegram,
+        "notify_email": bool(m.notify_email),
+    }

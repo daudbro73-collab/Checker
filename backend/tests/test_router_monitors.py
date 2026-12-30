@@ -152,7 +152,7 @@ def test_update_label_and_notifications(user):
 
     assert resp.status_code == 200
     assert resp.json() == {"status": "ok", "id": monitor_id, "label": "renamed",
-                           "notify_telegram": False}
+                           "notify_telegram": False, "notify_email": False}
     listed = API.get("/auth/monitors", headers=_auth(user)).json()["monitors"][0]
     assert listed["label"] == "renamed"
     assert listed["notify_telegram"] is False
@@ -203,3 +203,78 @@ def test_a_deleted_address_can_be_watched_again(user):
 
     assert again.json()["status"] == "ok"  # a fresh row, not "exists"
     assert again.json()["monitor"]["id"] != monitor_id
+
+
+# ───────────────────────────── e-mail channel ─────────────────────────────
+
+def test_a_monitor_can_be_created_with_email_alerts(user):
+    resp = API.post("/auth/monitors",
+                    json={"address": TRON, "chain": "TRON", "notify_email": True},
+                    headers=_auth(user))
+
+    assert resp.status_code == 200
+    assert resp.json()["monitor"]["notify_email"] is True
+
+
+def test_email_alerts_are_off_by_default(user):
+    resp = _add(user)
+
+    assert resp.json()["monitor"]["notify_email"] is False
+
+
+def test_email_can_be_switched_on_and_off(user):
+    monitor_id = _add(user).json()["monitor"]["id"]
+    params = {"notify_email": True}
+
+    assert API.patch(f"/auth/monitors/{monitor_id}", params=params,
+                     headers=_auth(user)).json()["notify_email"] is True
+    assert API.patch(f"/auth/monitors/{monitor_id}", params={"notify_email": False},
+                     headers=_auth(user)).json()["notify_email"] is False
+
+
+def test_email_cannot_be_enabled_without_an_address(user):
+    # Otherwise the user gets a monitor that silently never notifies.
+    from database import SessionLocal, User
+
+    db = SessionLocal()
+    try:
+        db.query(User).filter(User.id == user.id).update({"email": ""})
+        db.commit()
+    finally:
+        db.close()
+
+    monitor_id = _add(user).json()["monitor"]["id"]
+    resp = API.patch(f"/auth/monitors/{monitor_id}", params={"notify_email": True},
+                     headers=_auth(user))
+
+    assert resp.status_code == 400
+    assert "e-mail" in resp.json()["detail"].lower()
+
+
+def test_the_list_shows_both_channels(user):
+    _add(user)
+
+    listed = API.get("/auth/monitors", headers=_auth(user)).json()["monitors"][0]
+
+    assert listed["notify_telegram"] is True
+    assert listed["notify_email"] is False
+
+
+def test_a_failed_baseline_is_reported_instead_of_hidden(user, monkeypatch):
+    """`print` inside a request lost the failure: the caller got "ok", and the
+    monitor sat there with no baseline score."""
+    import services.monitor_worker as worker
+
+    async def broken(db, monitor):
+        raise RuntimeError("explorer timeout")
+
+    monkeypatch.setattr(worker, "recheck_monitor", broken)
+
+    resp = _add(user)
+
+    assert resp.status_code == 200
+    assert "explorer timeout" in resp.json()["monitor"]["baseline_error"]
+
+
+def test_a_good_baseline_reports_no_error(user):
+    assert _add(user).json()["monitor"]["baseline_error"] is None

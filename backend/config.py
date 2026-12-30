@@ -178,6 +178,16 @@ class Settings:
     DEPOSIT_HD_INDEX_TRON: int = _int("DEPOSIT_HD_INDEX_TRON", 0)
     DEPOSIT_HD_INDEX_ETH: int = _int("DEPOSIT_HD_INDEX_ETH", 0)
 
+    # Transactional e-mail for risk alerts (services/email_notify.py).
+    # Empty SMTP_HOST = e-mail alerts are off; Telegram keeps working as before.
+    SMTP_HOST: str = os.getenv("SMTP_HOST", "")
+    SMTP_PORT: int = _int("SMTP_PORT", 587)
+    SMTP_USER: str = os.getenv("SMTP_USER", "")
+    SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "")
+    SMTP_FROM: str = os.getenv("SMTP_FROM", "") or os.getenv("SMTP_USER", "")
+    SMTP_STARTTLS: bool = os.getenv("SMTP_STARTTLS", "true").lower() != "false"
+    SMTP_TIMEOUT: int = _int("SMTP_TIMEOUT", 15)
+
     # Wave B: address monitoring recheck interval (default 6h)
     MONITOR_RECHECK_INTERVAL_SECONDS: int = _int("MONITOR_RECHECK_INTERVAL_SECONDS", 21600)
     MONITOR_MAX_PER_USER: int = _int("MONITOR_MAX_PER_USER", 20)
