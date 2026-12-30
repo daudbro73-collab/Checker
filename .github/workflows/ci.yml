@@ -30,10 +30,23 @@ jobs:
 
       # `--strict` fails on any error as well as on findings, so a network or
       # resolver problem cannot silently turn the gate green.
+      #
+      # One advisory is ignored on purpose, and only this one:
+      #   CVE-2026-137940 (pillow) — integer divide/modulo in ImageMath traps on
+      #   INT32_MIN / -1 over pixels of an untrusted mode-I TIFF, i.e. a crash for
+      #   an application that *decodes images and does arithmetic on them*. This
+      #   service decodes no images at all: Pillow arrives as a hard import of
+      #   reportlab, and the PDF only draws text and vector shapes. Pillow 13.0.0
+      #   is the latest release and no fixed version exists yet, so the choice is
+      #   an explicit, documented ignore or a red build that teaches everyone to
+      #   ignore red builds. `tests/test_dependency_surface.py` fails the day the
+      #   application starts importing PIL, which is what would make this advisory
+      #   relevant — drop the ignore then (and when a fix ships).
       - name: Audit the lock
         run: |
           python -m pip install --quiet --upgrade pip pip-audit
-          if ! pip-audit -r requirements.lock --strict --progress-spinner off > audit.log 2>&1; then
+          if ! pip-audit -r requirements.lock --strict --progress-spinner off \
+                --ignore-vuln CVE-2026-137940 > audit.log 2>&1; then
             cat audit.log | tail -60 | while IFS= read -r line; do
               echo "::error title=pip-audit::$line"
             done

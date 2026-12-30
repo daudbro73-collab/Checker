@@ -278,7 +278,15 @@ Checker/
 - Strict CSP without `'unsafe-inline'` in `script-src`: all page JavaScript is served from
   `/static/*.js` and every interaction goes through delegated `data-action` listeners, so
   an injected inline script or `onclick` is blocked by the browser rather than merely escaped
-- OpenAPI docs disabled in production
+- OpenAPI docs disabled in production; paying customers reach the same schema through
+  `/api/v1/openapi.json` with their `X-API-Key` (never through a URL) and a
+  dependency-free reference page at `/api/v1/docs`.
+- Dependency audit (`pip-audit --strict`) blocks the build on any advisory in the pinned
+  lock, with one documented exception: CVE-2026-137940 in Pillow, an `ImageMath`
+  overflow over untrusted TIFF pixels. This service decodes no images — Pillow is a hard
+  import of reportlab and the PDF draws text and vector shapes only — and no fixed
+  release exists yet. `tests/test_dependency_surface.py` fails the day the application
+  imports PIL, which is when that exception stops being safe.
 - Rate limiting on all auth/payment/check/verify endpoints
 - `X-Forwarded-For` honoured only from `TRUSTED_PROXIES` (no IP spoofing of free checks)
 - Referral bonuses paid on first **paid** top-up only, with a rolling weekly cap
